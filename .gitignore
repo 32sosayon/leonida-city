@@ -1,0 +1,8 @@
+baked/
+*.log
+shot*.png
+shot*.png.import
+.godot/
+*.apk
+*.aab
+export_presets.cfg
