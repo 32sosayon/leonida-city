@@ -69,6 +69,15 @@ var rival_done := false
 var coins_got := 0
 var selftest := false
 var st_frame := 0
+var life: Life
+var wanted := 0
+var wanted_t := 0.0
+var armor := 0
+var arena_hp := 3
+var hunters: Array[Dictionary] = []
+var crates: Array[Dictionary] = []
+var crate_t := 6.0
+var quest_hint := Label.new()
 
 func _ready() -> void:
 	rng.seed = 81263
@@ -83,6 +92,9 @@ func _ready() -> void:
 	_build_actors()
 	_build_hud()
 	_build_rival()
+	life = Life.new()
+	add_child(life)
+	life.setup(self)
 	_load_game()
 	if touch:
 		tc = TouchControls.new()
@@ -90,13 +102,15 @@ func _ready() -> void:
 		tc.look.connect(_on_look)
 	else:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if selftest and OS.get_cmdline_user_args().has("--arena"):
+		level = 3
 	_reset()
 
 func _register_actions() -> void:
 	var bindings := {
 		"coast_forward": KEY_W, "coast_back": KEY_S, "coast_left": KEY_A,
 		"coast_right": KEY_D, "coast_brake": KEY_SPACE, "coast_sprint": KEY_SHIFT,
-		"coast_use": KEY_F, "coast_reset": KEY_R, "coast_nitro": KEY_E
+		"coast_use": KEY_F, "coast_reset": KEY_R, "coast_nitro": KEY_E, "coast_act": KEY_Q
 	}
 	for action: String in bindings:
 		if not InputMap.has_action(action):
@@ -109,7 +123,7 @@ func _light_world() -> void:
 	var cycle := preload("res://scripts/day_night.gd").new()
 	add_child(cycle)
 	cycle.hour = 18.9
-	cycle.rate = 0.0025
+	cycle.rate = 0.012
 	cycle.setup(self)
 	cycle.env.adjustment_saturation = 1.10
 	cycle.env.adjustment_contrast = 1.05
@@ -401,23 +415,44 @@ func _load_game() -> void:
 		cash = int(data.get("cash", 0))
 		level = maxi(1, int(data.get("level", 1)))
 		best_level = maxi(level, int(data.get("best_level", level)))
+		armor = int(data.get("armor", 0))
+		if data.has("life") and life != null:
+			life.from_dict(data["life"])
 
 func _save_game() -> void:
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f != null:
-		f.store_string(JSON.stringify({"cash": cash, "level": level, "best_level": best_level}))
+		f.store_string(JSON.stringify({"cash": cash, "level": level, "best_level": best_level, "armor": armor, "life": life.to_dict()}))
+
+func add_cash(n: int, raw := false) -> void:
+	var m := 1.0
+	if not raw:
+		m += 0.15 * float(life.ups.get("botin", 0))
+		if life.trip_t > 0.0:
+			m *= 2.0
+	cash += int(n * m)
+
+func add_wanted(n: int) -> void:
+	wanted = mini(5, wanted + n)
+	wanted_t = 25.0
+	_say("BUSCADO " + "*".repeat(wanted), Color("#ff5a6b"), 1.6)
 
 func _rank() -> int:
 	return clampi(cash / 500, 0, RANKS.size() - 1)
 
 func _speed_mult() -> float:
-	return 1.0 + 0.03 * float(mini(cash / 500, 10))
+	return 1.0 + 0.03 * float(mini(cash / 500, 10)) + 0.05 * float(life.ups.get("motor", 0))
 
 # ---------- Niveles ----------
 func _setup_level() -> void:
-	mode = "race" if level % 2 == 1 else "delivery"
+	mode = ["arena", "race", "delivery"][level % 3]
 	route.clear()
-	if mode == "race":
+	arena_hp = 3
+	_clear_hunters()
+	wanted = 0
+	if mode == "arena":
+		route.append(CAR_START)
+	elif mode == "race":
 		for p: Vector3 in ROUTE:
 			route.append(p)
 	else:
@@ -449,7 +484,9 @@ func _start_activity() -> void:
 	activity_on = true
 	rival.visible = mode == "race"
 	_show_checkpoint()
-	var label := "CARRERA" if mode == "race" else "REPARTO"
+	var label: String = {"race": "CARRERA", "delivery": "REPARTO", "arena": "ARENA DE CHOQUES"}[mode]
+	if mode == "arena":
+		_spawn_hunters(2 + level / 3, false)
 	_say("NIVEL %d · %s" % [level, label], Color("#ff8dc4"), 2.4)
 
 func _pickup(at: Vector3, tint: Color, kind: String) -> Node3D:
@@ -532,6 +569,146 @@ func _spawn_traffic() -> void:
 			d = lrng.randf() * loop_len
 		body.global_transform = _loop_at(d, 2.5)
 		traffic.append({"node": body, "d": d, "v": 7.0 + lrng.randf() * 5.0 + level * 0.5, "pause": 0.0})
+	if level >= 2:
+		_spawn_truck()
+
+func _spawn_truck() -> void:
+	var body := CharacterBody3D.new()
+	body.collision_layer = 8
+	body.collision_mask = 0
+	add_child(body)
+	var hull := BoxShape3D.new()
+	hull.size = Vector3(2.2, 1.6, 5.4)
+	_set_shape(body, hull)
+	_box(body, Vector3(0, 0.3, 0), Vector3(2.2, 1.5, 5.4), Color("#ffd23a"), false, 0.5)
+	_box(body, Vector3(0, 0.9, -2.1), Vector3(1.8, 0.6, 1.0), Color("#27384d"))
+	var l := Label3D.new()
+	l.text = "BLINDADO"
+	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	l.pixel_size = 0.014
+	l.position = Vector3(0, 2.4, 0)
+	l.modulate = Color("#ffd23a")
+	body.add_child(l)
+	var d := lrng.randf() * loop_len
+	body.global_transform = _loop_at(d, 2.5)
+	traffic.append({"node": body, "d": d, "v": 11.0, "pause": 0.0, "armored": true, "hp": 3})
+
+func _clear_hunters() -> void:
+	for h in hunters:
+		if is_instance_valid(h["node"]):
+			(h["node"] as Node).queue_free()
+	hunters.clear()
+
+func _spawn_hunters(n: int, police: bool) -> void:
+	for i in n:
+		var body := CharacterBody3D.new()
+		body.collision_layer = 8
+		body.collision_mask = 1
+		add_child(body)
+		var hull := BoxShape3D.new()
+		hull.size = Vector3(1.8, 1.0, 4.0)
+		_set_shape(body, hull)
+		var tint := Color("#2b4cff") if police else Color("#ff3d3d")
+		_box(body, Vector3.ZERO, Vector3(1.8, 0.6, 4.0), tint, false, 0.6)
+		_box(body, Vector3(0, 0.5, 0.2), Vector3(1.4, 0.5, 1.9), Color("#1b1b2e"))
+		_box(body, Vector3(-0.4, 0.8, 0.2), Vector3(0.5, 0.2, 0.4), Color("#ff2040"), false, 2.0)
+		_box(body, Vector3(0.4, 0.8, 0.2), Vector3(0.5, 0.2, 0.4), Color("#2060ff"), false, 2.0)
+		var subject := car if driving else player
+		var xf := _loop_at(lrng.randf() * loop_len, 0.0)
+		for tries in 12:
+			if xf.origin.distance_to(subject.position) > 40.0:
+				break
+			xf = _loop_at(lrng.randf() * loop_len, 0.0)
+		body.global_transform = xf
+		hunters.append({"node": body, "police": police, "respawn": 0.0})
+
+func _update_hunters(dt: float) -> void:
+	if wanted > 0:
+		wanted_t -= dt
+		if wanted_t <= 0.0:
+			wanted -= 1
+			wanted_t = 25.0
+			_say("Te buscan menos" if wanted > 0 else "Despistaste a la policia", Color("#b4e9e4"), 1.5)
+	var police_n := 0
+	for h in hunters:
+		if h["police"]:
+			police_n += 1
+	if wanted > 0 and police_n < mini(wanted + 1, 5):
+		_spawn_hunters(1, true)
+	var subject := car if driving else player
+	for h in hunters.duplicate():
+		var node := h["node"] as CharacterBody3D
+		if wanted == 0 and h["police"]:
+			node.queue_free()
+			hunters.erase(h)
+			continue
+		var to := subject.position - node.position
+		to.y = 0.0
+		var dist := to.length()
+		var dir := to / maxf(dist, 0.01)
+		var sp := minf(13.0 + level * 0.8, 26.0)
+		node.rotation.y = lerp_angle(node.rotation.y, atan2(-dir.x, -dir.z), 1.0 - exp(-3.0 * dt))
+		var vel := -node.basis.z * sp
+		if float(h["respawn"]) > 0.0:
+			h["respawn"] = float(h["respawn"]) - dt
+			vel = Vector3.ZERO
+		node.velocity = Vector3(vel.x, -4.0, vel.z)
+		node.move_and_slide()
+		if node.position.y < -2.0:
+			node.position.y = 0.55
+		if hit_cd <= 0.0 and dist < 3.0:
+			if driving and absf(speed) > 20.0:
+				hit_cd = 0.6
+				shake = 0.5
+				add_cash(60 + level * 10)
+				_say("DERRIBADO!  +$%d" % (60 + level * 10), Color("#ffd23a"), 1.0)
+				node.queue_free()
+				hunters.erase(h)
+			else:
+				hit_cd = 0.9
+				shake = 0.7
+				speed *= 0.4
+				_hit_penalty(3.0)
+				h["respawn"] = 1.2
+	if mode == "arena" and activity_on:
+		var n := 0
+		for h in hunters:
+			if not h["police"]:
+				n += 1
+		if n < 2 + level / 3:
+			_spawn_hunters(1, false)
+
+func _update_crates(dt: float, subject: Node3D) -> void:
+	crate_t -= dt
+	if crate_t <= 0.0 and crates.size() < 5:
+		crate_t = 12.0
+		var kinds := ["cash", "cash", "shield", "star", "nitro"]
+		var kind: String = kinds[lrng.randi() % kinds.size()]
+		var cols := {"cash": Color("#7dff7d"), "shield": Color("#ff4fa3"), "star": Color("#ffd23f"), "nitro": Color("#20f8ff")}
+		var xf := _loop_at(lrng.randf() * loop_len, lrng.randf_range(-3.0, 3.0))
+		var box := _box(self, xf.origin + Vector3(0, 0.1, 0), Vector3(0.8, 0.8, 0.8), cols[kind], false, 1.4)
+		crates.append({"node": box, "kind": kind})
+	for c in crates.duplicate():
+		var n := c["node"] as Node3D
+		n.rotate_y(dt * 2.0)
+		if n.global_position.distance_to(subject.global_position + Vector3(0, 0.6, 0)) < 2.6:
+			match c["kind"]:
+				"cash":
+					var r := 100 + lrng.randi_range(0, 300)
+					add_cash(r)
+					_say("Caja: +$%d" % r, Color("#7dff7d"), 1.2)
+				"shield":
+					armor = mini(armor + 1, 5)
+					_say("+1 ESCUDO", Color("#ff4fa3"), 1.2)
+				"star":
+					wanted = 0
+					hit_cd = 8.0
+					_say("INVENCIBLE 8 s y sin policia", Color("#ffd23f"), 1.5)
+				"nitro":
+					nitro = 1.0
+					_say("NITRO AL MAXIMO", Color("#20f8ff"), 1.2)
+			n.queue_free()
+			crates.erase(c)
 
 func _reset() -> void:
 	driving = false
@@ -584,6 +761,9 @@ func _unhandled_input(event: InputEvent) -> void:
 func _physics_process(dt: float) -> void:
 	if selftest:
 		_selftest_step()
+	if life.menu_open:
+		_update_hud(dt)
+		return
 	if Input.is_action_just_pressed("coast_reset"):
 		_respawn(activity_on)
 	if Input.is_action_just_pressed("coast_use"):
@@ -593,12 +773,15 @@ func _physics_process(dt: float) -> void:
 		_drive(input, dt)
 	else:
 		boosting = false
-		nitro = minf(1.0, nitro + 0.05 * dt)
+		nitro = minf(1.0, nitro + _nitro_regen() * dt)
 		_walk(input, dt)
 	var subject := car if driving else player
 	if subject.position.y < -8.0:
 		_respawn(false)
 	_update_world(dt, subject)
+	_update_hunters(dt)
+	_update_crates(dt, subject)
+	life.update(dt, subject)
 	_update_activity(dt)
 	pivot.position = pivot.position.lerp(subject.position + Vector3.UP * (1.16 if driving else 0.57), 1.0 - exp(-12.0 * dt))
 	pivot.rotation = Vector3(pitch, heading, 0)
@@ -660,7 +843,7 @@ func _drive(input: Vector2, dt: float) -> void:
 	if boosting:
 		nitro = maxf(0.0, nitro - 0.4 * dt)
 	else:
-		nitro = minf(1.0, nitro + 0.05 * dt)
+		nitro = minf(1.0, nitro + _nitro_regen() * dt)
 	var top := 30.0 * _speed_mult() * (1.55 if boosting else 1.0)
 	var goal := throttle * (top if throttle >= 0.0 else 8.0)
 	var acceleration := 10.0 if absf(throttle) > 0.01 else 3.3
@@ -709,12 +892,12 @@ func _update_world(dt: float, subject: Node3D) -> void:
 		if not is_instance_valid(c):
 			continue
 		c.rotate_y(dt * 3.0)
-		if c.visible and c.global_position.distance_to(sp) < 2.4:
+		if c.visible and c.global_position.distance_to(sp) < 2.4 + life.coin_bonus_radius():
 			c.hide()
 			combo = mini(combo + 1, 20)
 			combo_t = 2.5
 			var mult := 1 + combo / 5
-			cash += 10 * mult
+			add_cash(10 * mult)
 			coins_got += 1
 			if activity_on:
 				time_left += 0.4
@@ -742,18 +925,53 @@ func _update_world(dt: float, subject: Node3D) -> void:
 					break
 				d -= l
 
+func _nitro_regen() -> float:
+	return 0.05 + 0.03 * float(life.ups.get("nitro", 0))
+
 func _crash(t: Dictionary) -> void:
 	hit_cd = 0.8
 	t["pause"] = 1.4
-	speed *= 0.25
 	shake = 0.8
+	if t.get("armored", false):
+		if absf(speed) > 16.0:
+			t["hp"] = int(t["hp"]) - 1
+			speed *= 0.6
+			if int(t["hp"]) <= 0:
+				var loot := 500 + level * 80
+				add_cash(loot)
+				_say("CAMION BLINDADO  +$%d" % loot, Color("#ffd23a"), 3.0)
+				(t["node"] as Node3D).hide()
+				t["d"] = -1e9
+				t["pause"] = 1e9
+			else:
+				_say("Golpe! faltan %d" % int(t["hp"]), Color("#ffd23a"), 1.0)
+		else:
+			speed *= 0.5
+			_say("Embiste al camion a mas de 60 km/h", Color("#ffd23a"), 1.2)
+		return
+	speed *= 0.25
 	combo = 0
-	if activity_on:
-		time_left -= 2.0
-	_say("CHOQUE  -2 s", Color("#ff5a6b"), 1.2)
+	_hit_penalty(2.0)
+
+func _hit_penalty(secs: float) -> void:
+	if armor > 0:
+		armor -= 1
+		_say("ESCUDO absorbio el choque (%d)" % armor, Color("#5afbe6"), 1.2)
+		return
+	if mode == "arena" and activity_on:
+		arena_hp -= 1
+		_say("CHOQUE  vida %d" % arena_hp, Color("#ff5a6b"), 1.2)
+	elif activity_on:
+		time_left -= secs
+		_say("CHOQUE  -%d s" % int(secs), Color("#ff5a6b"), 1.2)
+	else:
+		_say("CHOQUE", Color("#ff5a6b"), 1.0)
 
 # ---------- Actividad ----------
 func _show_checkpoint() -> void:
+	if mode == "arena":
+		beacon.hide()
+		return
 	var cp: Vector3 = route[checkpoint]
 	beacon.position = cp
 	var prev := CAR_START if checkpoint == 0 else route[checkpoint - 1]
@@ -765,7 +983,14 @@ func _update_activity(dt: float) -> void:
 	if not activity_on:
 		return
 	elapsed += dt
-	time_left -= dt
+	if mode != "arena":
+		time_left -= dt
+	if mode == "arena":
+		if arena_hp <= 0:
+			_fail()
+		elif elapsed >= 26.0 + level * 2.0:
+			_complete()
+		return
 	if time_left <= 0.0:
 		_fail()
 		return
@@ -781,8 +1006,8 @@ func _update_activity(dt: float) -> void:
 		_complete()
 	else:
 		var bonus := maxf(4.0, 9.0 - level * 0.4)
-		time_left += bonus
-		cash += 25
+		time_left += bonus + 1.5 * float(life.ups.get("reloj", 0))
+		add_cash(25)
 		_say("%s  +%.0f s" % ["CONTROL" if mode == "race" else "ENTREGADO", bonus], Color("#5afbe6"), 1.2)
 		_show_checkpoint()
 
@@ -797,12 +1022,13 @@ func _complete() -> void:
 	if mode == "race" and not rival_done:
 		reward += 200
 		msg += "  · Rival derrotado +$200"
-	cash += reward
+	add_cash(reward)
 	level += 1
 	best_level = maxi(best_level, level)
 	_save_game()
 	_reset()
 	_say(msg, Color("#ffd23a"), 5.0)
+	life.open_upgrades()
 
 func _remaining() -> float:
 	var subject := car if driving else player
@@ -814,10 +1040,13 @@ func _remaining() -> float:
 func _update_hud(dt: float) -> void:
 	toast_t -= dt
 	toast.modulate.a = clampf(toast_t * 2.0, 0.0, 1.0)
-	cash_label.text = "$%d  ·  %s" % [cash, RANKS[_rank()]]
+	var inv_t := life.inv_text()
+	cash_label.text = "$%d  ·  %s\nEscudos %d%s%s" % [cash, RANKS[_rank()], armor, ("  BUSCADO " + "*".repeat(wanted)) if wanted > 0 else "", ("\n" + inv_t) if inv_t != "" else ""]
 	nitro_bar.value = nitro
-	var kind := "CARRERA" if mode == "race" else "REPARTO"
-	if activity_on:
+	var kind: String = {"race": "CARRERA", "delivery": "REPARTO", "arena": "ARENA"}[mode]
+	if activity_on and mode == "arena":
+		status.text = "ARENA %d · sobrevive %.0f/%.0f s · vida %d · escudos %d" % [level, elapsed, 26.0 + level * 2.0, arena_hp, armor]
+	elif activity_on:
 		var line := "%s %d · punto %d/%d · %.1f s · %03d km/h" % [kind, level, mini(checkpoint + 1, route.size()), route.size(), time_left, roundi(absf(speed) * 3.6)]
 		if combo > 1:
 			line += " · combo x%d" % (1 + combo / 5)
@@ -842,6 +1071,13 @@ func _selftest_step() -> void:
 	elif not activity_on and not driving and st_frame % 30 == 0:
 		player.position = car.position + Vector3(1.5, 0.3, 0)
 		_toggle_vehicle()
+	if st_frame == 400 and mode == "arena" and activity_on:
+		elapsed = 1000.0
+	if st_frame == 100 and mode != "arena":
+		add_wanted(3)
+		life.level_hack()
+	if st_frame == 650:
+		print("ARENA hunters=", hunters.size(), " hp=", arena_hp)
 	if st_frame == 700:
 		print("SELFTEST level=", level, " cash=", cash, " mode=", mode, " traffic=", traffic.size(), " coins=", coins.size())
 		get_tree().quit()

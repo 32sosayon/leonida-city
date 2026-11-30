@@ -7,6 +7,7 @@ signal look(rel: Vector2)
 
 const BUTTONS := [
 	{"t": "NITRO", "a": "coast_nitro", "p": Vector2(0.86, 0.60), "r": 62.0},
+	{"t": "ACCION", "a": "coast_act", "p": Vector2(0.72, 0.58), "r": 56.0},
 	{"t": "FRENO", "a": "coast_brake", "p": Vector2(0.74, 0.80), "r": 56.0},
 	{"t": "COCHE", "a": "coast_use", "p": Vector2(0.93, 0.80), "r": 56.0},
 	{"t": "CORRER", "a": "coast_sprint", "p": Vector2(0.62, 0.86), "r": 42.0},
@@ -20,6 +21,18 @@ var _stick_center := Vector2.ZERO
 var _stick_pos := Vector2.ZERO
 var _look_id := -1
 var _btn_touch: Dictionary = {}
+var modal := false
+
+func set_modal(on: bool) -> void:
+	modal = on
+	if on:
+		_stick_id = -1
+		_look_id = -1
+		_apply_stick(Vector2.ZERO)
+		for i in _btn_touch.values():
+			_set_action(BUTTONS[int(i)]["a"], false)
+		_btn_touch.clear()
+		_draw.queue_redraw()
 
 func _ready() -> void:
 	layer = 40
@@ -63,6 +76,8 @@ func _apply_stick(v: Vector2) -> void:
 		Input.action_press("coast_back", minf(1.0, v.y))
 
 func _input(ev: InputEvent) -> void:
+	if modal:
+		return
 	var vp := _vp()
 	if ev is InputEventScreenTouch:
 		var st := ev as InputEventScreenTouch
