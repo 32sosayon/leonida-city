@@ -1,12 +1,22 @@
 extends Node3D
+## COSTA VIOLETA: distrito neon autocontenido (sin assets externos) jugable en PC y movil.
+## Actividades: CARRERA (checkpoints + rival), REPARTO (entregas), monedas/combos, nitro, trafico, niveles.
 
-const START := Vector3(5.0, 1.0, 28.0)
+const START := Vector3(4.0, 1.0, 26.5)
 const CAR_START := Vector3(2.5, 0.67, 24.0)
 const ROUTE := [
 	Vector3(2.5, 0.0, -35.0), Vector3(-54.0, 0.0, -69.5),
 	Vector3(-92.5, 0.0, 0.0), Vector3(-55.0, 0.0, 62.5),
 	Vector3(2.5, 0.0, 34.0)
 ]
+const LOOP := [Vector3(2.5, 0.0, -69.5), Vector3(-92.5, 0.0, -69.5), Vector3(-92.5, 0.0, 62.5), Vector3(2.5, 0.0, 62.5)]
+const DELIVERY_SPOTS := [
+	Vector3(2.5, 0.0, -20.0), Vector3(12.0, 0.0, 40.0), Vector3(-40.0, 0.0, -69.5), Vector3(-92.5, 0.0, -30.0),
+	Vector3(-92.5, 0.0, 35.0), Vector3(-30.0, 0.0, 62.5), Vector3(14.0, 0.0, -60.0), Vector3(-70.0, 0.0, -69.5),
+	Vector3(-75.0, 0.0, 62.5), Vector3(2.5, 0.0, 55.0)
+]
+const SAVE_PATH := "user://leonida_save.json"
+const RANKS := ["Novato", "Repartidor", "Piloto", "Corredor", "Leyenda de Costa", "Rey del Neon"]
 
 var palette: Dictionary = {}
 var player := CharacterBody3D.new()
@@ -20,31 +30,73 @@ var avatar: Node3D
 var wheels: Array[MeshInstance3D] = []
 var status := Label.new()
 var detail := Label.new()
+var toast := Label.new()
+var cash_label := Label.new()
+var nitro_bar := ProgressBar.new()
 var driving := false
 var heading := 0.0
 var pitch := -0.22
 var speed := 0.0
 var elapsed := 0.0
 var checkpoint := 0
-var race_active := false
-var race_finished := false
 var rng := RandomNumberGenerator.new()
+var lrng := RandomNumberGenerator.new()
+var touch := false
+var tc: TouchControls
+var level := 1
+var mode := "race"
+var cash := 0
+var best_level := 1
+var nitro := 1.0
+var boosting := false
+var time_left := 0.0
+var activity_on := false
+var combo := 0
+var combo_t := 0.0
+var shake := 0.0
+var toast_t := 0.0
+var hit_cd := 0.0
+var route: Array[Vector3] = []
+var coins: Array[Node3D] = []
+var boosts: Array[Node3D] = []
+var traffic: Array[Dictionary] = []
+var loop_len := 0.0
+var rival: Node3D
+var rival_path: Array[Vector3] = []
+var rival_d := 0.0
+var rival_total := 0.0
+var rival_done := false
+var coins_got := 0
+var selftest := false
+var st_frame := 0
 
 func _ready() -> void:
 	rng.seed = 81263
+	lrng.randomize()
+	touch = DisplayServer.is_touchscreen_available() or OS.has_feature("mobile") or OS.get_cmdline_user_args().has("--touch")
+	selftest = OS.get_cmdline_user_args().has("--selftest")
+	for i in LOOP.size():
+		loop_len += (LOOP[i] as Vector3).distance_to(LOOP[(i + 1) % LOOP.size()])
 	_register_actions()
 	_light_world()
 	_build_district()
 	_build_actors()
 	_build_hud()
+	_build_rival()
+	_load_game()
+	if touch:
+		tc = TouchControls.new()
+		add_child(tc)
+		tc.look.connect(_on_look)
+	else:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	_reset()
-	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 func _register_actions() -> void:
 	var bindings := {
 		"coast_forward": KEY_W, "coast_back": KEY_S, "coast_left": KEY_A,
 		"coast_right": KEY_D, "coast_brake": KEY_SPACE, "coast_sprint": KEY_SHIFT,
-		"coast_use": KEY_F, "coast_reset": KEY_R
+		"coast_use": KEY_F, "coast_reset": KEY_R, "coast_nitro": KEY_E
 	}
 	for action: String in bindings:
 		if not InputMap.has_action(action):
@@ -216,16 +268,16 @@ func _build_actors() -> void:
 	avatar = Node3D.new()
 	player.add_child(avatar)
 	_box(avatar, Vector3(0, 0.19, 0), Vector3(0.58, 0.62, 0.3), Color("#56cbbf"))
-	for sign: float in [-1.0, 1.0]:
-		_box(avatar, Vector3(sign * 0.14, -0.42, 0.02), Vector3(0.24, 0.78, 0.26), Color("#26293d"))
-		_box(avatar, Vector3(sign * 0.4, 0.1, 0), Vector3(0.17, 0.62, 0.19), Color("#347f81"))
+	for side_k: float in [-1.0, 1.0]:
+		_box(avatar, Vector3(side_k * 0.14, -0.42, 0.02), Vector3(0.24, 0.78, 0.26), Color("#26293d"))
+		_box(avatar, Vector3(side_k * 0.4, 0.1, 0), Vector3(0.17, 0.62, 0.19), Color("#347f81"))
 	var head := SphereMesh.new()
 	head.radius = 0.22
 	head.height = 0.44
 	_mesh(avatar, head, Vector3(0, 0.66, 0), Color("#b67e65"))
 	add_child(car)
 	car.collision_layer = 4
-	car.collision_mask = 1 | 2
+	car.collision_mask = 1 | 2 | 8
 	var hull := BoxShape3D.new()
 	hull.size = Vector3(1.86, 0.9, 4.14)
 	_set_shape(car, hull)
@@ -234,11 +286,11 @@ func _build_actors() -> void:
 	_box(car, Vector3(0, 0.15, -1.22), Vector3(1.77, 0.21, 1.54), pink.lightened(0.16))
 	_box(car, Vector3(0, 0.39, 0.16), Vector3(1.47, 0.55, 1.91), Color("#27384d"))
 	_box(car, Vector3(0, 0.7, 0.18), Vector3(1.48, 0.1, 1.42), pink)
-	for sign: float in [-1.0, 1.0]:
-		_box(car, Vector3(0.62 * sign, 0.07, -2.075), Vector3(0.45, 0.14, 0.08), Color("#fff0ba"), false, 1.4)
-		_box(car, Vector3(0.65 * sign, 0.04, 2.075), Vector3(0.36, 0.12, 0.08), Color("#ff243c"), false, 1.7)
+	for side_k: float in [-1.0, 1.0]:
+		_box(car, Vector3(0.62 * side_k, 0.07, -2.075), Vector3(0.45, 0.14, 0.08), Color("#fff0ba"), false, 1.4)
+		_box(car, Vector3(0.65 * side_k, 0.04, 2.075), Vector3(0.36, 0.12, 0.08), Color("#ff243c"), false, 1.7)
 		for z: float in [-1.27, 1.31]:
-			var wheel := _cylinder(car, Vector3(sign * 0.86, -0.34, z), 0.25, 0.34, Color("#20212a"))
+			var wheel := _cylinder(car, Vector3(side_k * 0.86, -0.34, z), 0.25, 0.34, Color("#20212a"))
 			wheel.rotation.z = PI * 0.5
 			wheels.append(wheel)
 	add_child(pivot)
@@ -253,13 +305,17 @@ func _build_actors() -> void:
 	camera.far = 330
 	beacon = Node3D.new()
 	add_child(beacon)
-	for sign: float in [-1.0, 1.0]:
-		_box(beacon, Vector3(sign * 2.65, 1.25, 0), Vector3(0.16, 2.5, 0.16), Color("#5afbe6"), false, 1.7)
+	for side_k: float in [-1.0, 1.0]:
+		_box(beacon, Vector3(side_k * 2.65, 1.25, 0), Vector3(0.16, 2.5, 0.16), Color("#5afbe6"), false, 1.7)
 	_box(beacon, Vector3(0, 2.5, 0), Vector3(5.45, 0.13, 0.15), Color("#5afbe6"), false, 1.7)
 
+
+func _fs(n: int) -> int:
+	return int(n * (1.35 if touch else 1.0))
+
 func _build_hud() -> void:
-	var hud := CanvasLayer.new()
-	add_child(hud)
+	var layer := CanvasLayer.new()
+	add_child(layer)
 	var panel := PanelContainer.new()
 	panel.position = Vector2(25, 25)
 	var style := StyleBoxFlat.new()
@@ -271,20 +327,215 @@ func _build_hud() -> void:
 	style.content_margin_top = 10
 	style.content_margin_bottom = 11
 	panel.add_theme_stylebox_override("panel", style)
-	hud.add_child(panel)
+	layer.add_child(panel)
 	var stack := VBoxContainer.new()
 	panel.add_child(stack)
 	var title := Label.new()
 	title.text = "COSTA VIOLETA"
 	title.add_theme_color_override("font_color", Color("#ff8dc4"))
-	title.add_theme_font_size_override("font_size", 24)
+	title.add_theme_font_size_override("font_size", _fs(22))
 	stack.add_child(title)
+	status.add_theme_font_size_override("font_size", _fs(17))
 	stack.add_child(status)
 	detail.modulate = Color("#b4e9e4")
+	detail.add_theme_font_size_override("font_size", _fs(13))
 	stack.add_child(detail)
+	cash_label.anchor_left = 1.0
+	cash_label.anchor_right = 1.0
+	cash_label.offset_left = -360.0
+	cash_label.offset_right = -25.0
+	cash_label.offset_top = 25.0
+	cash_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	cash_label.add_theme_font_size_override("font_size", _fs(22))
+	cash_label.add_theme_color_override("font_color", Color("#ffd86b"))
+	cash_label.add_theme_color_override("font_outline_color", Color.BLACK)
+	cash_label.add_theme_constant_override("outline_size", 6)
+	layer.add_child(cash_label)
+	toast.anchor_left = 0.0
+	toast.anchor_right = 1.0
+	toast.offset_top = 110.0
+	toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	toast.add_theme_font_size_override("font_size", _fs(34))
+	toast.add_theme_color_override("font_outline_color", Color.BLACK)
+	toast.add_theme_constant_override("outline_size", 9)
+	layer.add_child(toast)
+	nitro_bar.anchor_left = 0.30
+	nitro_bar.anchor_right = 0.56
+	nitro_bar.anchor_top = 1.0
+	nitro_bar.anchor_bottom = 1.0
+	nitro_bar.offset_top = -52.0
+	nitro_bar.offset_bottom = -34.0
+	nitro_bar.max_value = 1.0
+	nitro_bar.step = 0.001
+	nitro_bar.show_percentage = false
+	var fill := StyleBoxFlat.new()
+	fill.bg_color = Color("#3ee6ff")
+	var back := StyleBoxFlat.new()
+	back.bg_color = Color("#181727cc")
+	nitro_bar.add_theme_stylebox_override("fill", fill)
+	nitro_bar.add_theme_stylebox_override("background", back)
+	layer.add_child(nitro_bar)
+
+func _build_rival() -> void:
+	rival = Node3D.new()
+	add_child(rival)
+	_box(rival, Vector3.ZERO, Vector3(1.87, 0.55, 4.13), Color("#3ee6ff"), false, 0.9)
+	_box(rival, Vector3(0, 0.45, 0.2), Vector3(1.47, 0.5, 1.9), Color("#16324a"))
+	rival.hide()
+
+func _say(text: String, color := Color("#ffffff"), secs := 1.8) -> void:
+	toast.text = text
+	toast.modulate = color
+	toast_t = secs
+
+func _on_look(rel: Vector2) -> void:
+	heading = wrapf(heading - rel.x * 0.0055, -PI, PI)
+	pitch = clampf(pitch - rel.y * 0.0055, -0.8, 0.17)
+
+# ---------- Progresion / guardado ----------
+func _load_game() -> void:
+	if not FileAccess.file_exists(SAVE_PATH):
+		return
+	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
+	if data is Dictionary:
+		cash = int(data.get("cash", 0))
+		level = maxi(1, int(data.get("level", 1)))
+		best_level = maxi(level, int(data.get("best_level", level)))
+
+func _save_game() -> void:
+	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify({"cash": cash, "level": level, "best_level": best_level}))
+
+func _rank() -> int:
+	return clampi(cash / 500, 0, RANKS.size() - 1)
+
+func _speed_mult() -> float:
+	return 1.0 + 0.03 * float(mini(cash / 500, 10))
+
+# ---------- Niveles ----------
+func _setup_level() -> void:
+	mode = "race" if level % 2 == 1 else "delivery"
+	route.clear()
+	if mode == "race":
+		for p: Vector3 in ROUTE:
+			route.append(p)
+	else:
+		var spots: Array = DELIVERY_SPOTS.duplicate()
+		spots.shuffle()
+		for i in mini(4 + level / 2, 8):
+			route.append(spots[i])
+	checkpoint = 0
+	elapsed = 0.0
+	coins_got = 0
+	combo = 0
+	nitro = 1.0
+	rival_done = false
+	rival_d = 0.0
+	rival_path.clear()
+	rival_path.append(CAR_START)
+	for p in route:
+		rival_path.append(p)
+	rival_total = 0.0
+	for i in rival_path.size() - 1:
+		rival_total += rival_path[i].distance_to(rival_path[i + 1])
+	rival.visible = false
+	time_left = maxf(32.0, 48.0 - level * 1.5)
+	beacon.hide()
+	_spawn_pickups()
+	_spawn_traffic()
+
+func _start_activity() -> void:
+	activity_on = true
+	rival.visible = mode == "race"
+	_show_checkpoint()
+	var label := "CARRERA" if mode == "race" else "REPARTO"
+	_say("NIVEL %d · %s" % [level, label], Color("#ff8dc4"), 2.4)
+
+func _pickup(at: Vector3, tint: Color, kind: String) -> Node3D:
+	var m := MeshInstance3D.new()
+	if kind == "coin":
+		var c := CylinderMesh.new()
+		c.top_radius = 0.5
+		c.bottom_radius = 0.5
+		c.height = 0.12
+		c.radial_segments = 14
+		m.mesh = c
+		m.rotation.x = PI * 0.5
+	else:
+		var s := SphereMesh.new()
+		s.radius = 0.6
+		s.height = 1.2
+		s.radial_segments = 12
+		s.rings = 6
+		m.mesh = s
+	m.material_override = _material(tint, 1.6)
+	m.position = at + Vector3(0, 0.55, 0)
+	add_child(m)
+	return m
+
+func _spawn_pickups() -> void:
+	for n in coins:
+		if is_instance_valid(n):
+			n.queue_free()
+	for n in boosts:
+		if is_instance_valid(n):
+			n.queue_free()
+	coins.clear()
+	boosts.clear()
+	for t in 8:
+		var d0 := lrng.randf() * loop_len
+		var lat := lrng.randf_range(-2.5, 2.5)
+		for i in 5:
+			var xf := _loop_at(d0 + i * 4.0, lat)
+			coins.append(_pickup(xf.origin, Color("#ffd23a"), "coin"))
+	for i in 5:
+		var xf2 := _loop_at(lrng.randf() * loop_len, lrng.randf_range(-2.0, 2.0))
+		boosts.append(_pickup(xf2.origin, Color("#3ee6ff"), "boost"))
+
+func _loop_at(d: float, lane: float) -> Transform3D:
+	d = fposmod(d, loop_len)
+	for i in LOOP.size():
+		var a: Vector3 = LOOP[i]
+		var b: Vector3 = LOOP[(i + 1) % LOOP.size()]
+		var l := a.distance_to(b)
+		if d <= l:
+			var dir := (b - a).normalized()
+			var right := dir.cross(Vector3.UP)
+			return Transform3D(Basis.looking_at(dir, Vector3.UP), a + dir * d + right * lane + Vector3(0, 0.55, 0))
+		d -= l
+	return Transform3D(Basis.IDENTITY, LOOP[0])
+
+func _spawn_traffic() -> void:
+	for t in traffic:
+		if is_instance_valid(t["node"]):
+			(t["node"] as Node).queue_free()
+	traffic.clear()
+	var n := mini(2 + level, 10)
+	for i in n:
+		var body := CharacterBody3D.new()
+		body.collision_layer = 8
+		body.collision_mask = 0
+		body.add_to_group("traffic")
+		add_child(body)
+		var hull := BoxShape3D.new()
+		hull.size = Vector3(1.8, 1.0, 4.0)
+		_set_shape(body, hull)
+		var tint := Color.from_hsv(lrng.randf(), 0.55, 0.85)
+		_box(body, Vector3.ZERO, Vector3(1.8, 0.6, 4.0), tint)
+		_box(body, Vector3(0, 0.5, 0.2), Vector3(1.4, 0.5, 1.9), Color("#27384d"))
+		_box(body, Vector3(0, 0.05, -2.02), Vector3(1.4, 0.14, 0.06), Color("#fff0ba"), false, 1.2)
+		var d := lrng.randf() * loop_len
+		for tries in 12:
+			if (_loop_at(d, 2.5).origin - CAR_START).length() > 35.0:
+				break
+			d = lrng.randf() * loop_len
+		body.global_transform = _loop_at(d, 2.5)
+		traffic.append({"node": body, "d": d, "v": 7.0 + lrng.randf() * 5.0 + level * 0.5, "pause": 0.0})
 
 func _reset() -> void:
 	driving = false
+	activity_on = false
 	player.position = START
 	player.velocity = Vector3.ZERO
 	player.show()
@@ -295,42 +546,76 @@ func _reset() -> void:
 	car.velocity = Vector3.ZERO
 	heading = 0.0
 	speed = 0.0
-	race_active = false
-	race_finished = false
-	checkpoint = 0
-	elapsed = 0.0
-	beacon.hide()
+	_setup_level()
 	pivot.position = START + Vector3.UP * 0.55
+	_say("Sube al coche rosa (F) para empezar el nivel %d" % level, Color("#b4e9e4"), 4.0)
 
+func _respawn(penalty := true) -> void:
+	var prev := CAR_START if checkpoint == 0 else route[checkpoint - 1]
+	var target: Vector3 = route[mini(checkpoint, route.size() - 1)]
+	var dir := target - prev
+	dir.y = 0.0
+	if dir.length() < 0.1:
+		dir = Vector3(0, 0, -1)
+	dir = dir.normalized()
+	car.position = Vector3(prev.x, 0.67, prev.z)
+	car.rotation = Vector3(0, atan2(-dir.x, -dir.z), 0)
+	car.velocity = Vector3.ZERO
+	speed = 0.0
+	heading = car.rotation.y
+	if not driving:
+		player.position = car.position + car.basis.x * 2.4 + Vector3.UP * 0.4
+		player.velocity = Vector3.ZERO
+	if activity_on and penalty:
+		time_left -= 3.0
+		_say("Reaparecer -3 s", Color("#ff9a6b"))
+
+# ---------- Entrada ----------
 func _unhandled_input(event: InputEvent) -> void:
+	if touch:
+		return
 	if event.is_action_pressed("ui_cancel"):
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	elif event is InputEventMouseButton and event.pressed:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	elif event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		heading = wrapf(heading - event.relative.x * 0.0027, -PI, PI)
-		pitch = clampf(pitch - event.relative.y * 0.0027, -0.8, 0.17)
+		_on_look(event.relative * (0.0027 / 0.0055))
 
 func _physics_process(dt: float) -> void:
+	if selftest:
+		_selftest_step()
 	if Input.is_action_just_pressed("coast_reset"):
-		_reset()
+		_respawn(activity_on)
 	if Input.is_action_just_pressed("coast_use"):
 		_toggle_vehicle()
 	var input := Input.get_vector("coast_left", "coast_right", "coast_forward", "coast_back")
 	if driving:
 		_drive(input, dt)
 	else:
+		boosting = false
+		nitro = minf(1.0, nitro + 0.05 * dt)
 		_walk(input, dt)
-	_update_race(dt)
 	var subject := car if driving else player
+	if subject.position.y < -8.0:
+		_respawn(false)
+	_update_world(dt, subject)
+	_update_activity(dt)
 	pivot.position = pivot.position.lerp(subject.position + Vector3.UP * (1.16 if driving else 0.57), 1.0 - exp(-12.0 * dt))
 	pivot.rotation = Vector3(pitch, heading, 0)
 	arm.spring_length = lerpf(arm.spring_length, 6.3 if driving else 3.6, 1.0 - exp(-9.0 * dt))
-	_update_hud()
+	var fov_goal := 71.0
+	if driving:
+		fov_goal += absf(speed) * 0.45 + (14.0 if boosting else 0.0)
+	camera.fov = lerpf(camera.fov, fov_goal, 1.0 - exp(-6.0 * dt))
+	shake = maxf(0.0, shake - dt * 1.6)
+	camera.h_offset = rng.randf_range(-1.0, 1.0) * shake * 0.25
+	camera.v_offset = rng.randf_range(-1.0, 1.0) * shake * 0.25
+	_update_hud(dt)
 
 func _toggle_vehicle() -> void:
 	if driving:
 		if absf(speed) > 2.0:
+			_say("Frena para bajar", Color("#ff9a6b"), 1.0)
 			return
 		var query := PhysicsShapeQueryParameters3D.new()
 		query.shape = player_shape.shape
@@ -353,9 +638,8 @@ func _toggle_vehicle() -> void:
 		player.collision_layer = 0
 		player.collision_mask = 0
 		heading = car.rotation.y
-		if not race_active and not race_finished:
-			race_active = true
-			_show_checkpoint()
+		if not activity_on:
+			_start_activity()
 
 func _walk(input: Vector2, dt: float) -> void:
 	var dir := Vector3(input.x, 0, input.y).rotated(Vector3.UP, heading)
@@ -372,8 +656,16 @@ func _walk(input: Vector2, dt: float) -> void:
 func _drive(input: Vector2, dt: float) -> void:
 	var throttle := -input.y
 	var handbrake := Input.is_action_pressed("coast_brake")
-	var goal := throttle * (30.0 if throttle >= 0.0 else 8.0)
+	boosting = Input.is_action_pressed("coast_nitro") and nitro > 0.02 and throttle > 0.1
+	if boosting:
+		nitro = maxf(0.0, nitro - 0.4 * dt)
+	else:
+		nitro = minf(1.0, nitro + 0.05 * dt)
+	var top := 30.0 * _speed_mult() * (1.55 if boosting else 1.0)
+	var goal := throttle * (top if throttle >= 0.0 else 8.0)
 	var acceleration := 10.0 if absf(throttle) > 0.01 else 3.3
+	if boosting:
+		acceleration = 22.0
 	if throttle * speed < -0.1:
 		acceleration = 21.0
 	speed = move_toward(speed, 0.0 if handbrake else goal, (23.0 if handbrake else acceleration) * dt)
@@ -386,35 +678,170 @@ func _drive(input: Vector2, dt: float) -> void:
 	car.velocity = Vector3(current.x, car.velocity.y - 24.0 * dt, current.z)
 	car.move_and_slide()
 	if car.is_on_wall():
+		if absf(speed) > 14.0 and hit_cd <= 0.0:
+			shake = maxf(shake, 0.5)
+			hit_cd = 0.6
 		speed = move_toward(speed, 0.0, 35.0 * dt)
 	heading = lerp_angle(heading, car.rotation.y, 1.0 - exp(-4.2 * dt))
 	for wheel in wheels:
 		wheel.rotate_object_local(Vector3.UP, speed * dt / 0.34)
 
+# ---------- Mundo vivo: trafico, monedas, rival ----------
+func _update_world(dt: float, subject: Node3D) -> void:
+	hit_cd = maxf(0.0, hit_cd - dt)
+	combo_t -= dt
+	if combo_t <= 0.0:
+		combo = 0
+	for t in traffic:
+		var node := t["node"] as Node3D
+		if float(t["pause"]) > 0.0:
+			t["pause"] = float(t["pause"]) - dt
+		else:
+			t["d"] = float(t["d"]) + float(t["v"]) * dt
+			node.global_transform = _loop_at(float(t["d"]), 2.5)
+		if driving and hit_cd <= 0.0:
+			var dv := node.global_position - car.global_position
+			dv.y = 0.0
+			if dv.length() < 3.0:
+				_crash(t)
+	var sp := subject.global_position + Vector3(0, 0.6, 0)
+	for c in coins:
+		if not is_instance_valid(c):
+			continue
+		c.rotate_y(dt * 3.0)
+		if c.visible and c.global_position.distance_to(sp) < 2.4:
+			c.hide()
+			combo = mini(combo + 1, 20)
+			combo_t = 2.5
+			var mult := 1 + combo / 5
+			cash += 10 * mult
+			coins_got += 1
+			if activity_on:
+				time_left += 0.4
+			if combo % 5 == 0:
+				_say("COMBO x%d" % mult, Color("#ffd23a"), 1.2)
+	for b in boosts:
+		if is_instance_valid(b) and b.visible and b.global_position.distance_to(sp) < 2.6:
+			b.hide()
+			nitro = minf(1.0, nitro + 0.5)
+			_say("+NITRO", Color("#3ee6ff"), 1.0)
+	if rival.visible and activity_on and not rival_done:
+		rival_d += (16.0 + minf(level, 14) * 1.2) * dt
+		if rival_d >= rival_total:
+			rival_done = true
+			_say("El rival ha llegado a la meta", Color("#3ee6ff"), 2.0)
+		else:
+			var d := rival_d
+			for i in rival_path.size() - 1:
+				var a: Vector3 = rival_path[i]
+				var b2: Vector3 = rival_path[i + 1]
+				var l := a.distance_to(b2)
+				if d <= l:
+					var dir := (b2 - a).normalized()
+					rival.global_transform = Transform3D(Basis.looking_at(dir, Vector3.UP), a + dir * d + Vector3(0, 0.6, 0))
+					break
+				d -= l
+
+func _crash(t: Dictionary) -> void:
+	hit_cd = 0.8
+	t["pause"] = 1.4
+	speed *= 0.25
+	shake = 0.8
+	combo = 0
+	if activity_on:
+		time_left -= 2.0
+	_say("CHOQUE  -2 s", Color("#ff5a6b"), 1.2)
+
+# ---------- Actividad ----------
 func _show_checkpoint() -> void:
-	beacon.position = ROUTE[checkpoint]
-	beacon.rotation.y = PI * 0.5 if checkpoint in [1, 3] else 0.0
+	var cp: Vector3 = route[checkpoint]
+	beacon.position = cp
+	var prev := CAR_START if checkpoint == 0 else route[checkpoint - 1]
+	var d := cp - prev
+	beacon.rotation.y = PI * 0.5 if absf(d.x) > absf(d.z) else 0.0
 	beacon.show()
 
-func _update_race(dt: float) -> void:
-	if not race_active:
+func _update_activity(dt: float) -> void:
+	if not activity_on:
 		return
 	elapsed += dt
-	if not driving or car.position.distance_to(ROUTE[checkpoint]) >= 5.0:
+	time_left -= dt
+	if time_left <= 0.0:
+		_fail()
+		return
+	if mode == "race" and not driving:
+		return
+	var subject := car if driving else player
+	var dv := subject.position - route[checkpoint]
+	dv.y = 0.0
+	if dv.length() >= (5.0 if mode == "race" else 5.5):
 		return
 	checkpoint += 1
-	if checkpoint == ROUTE.size():
-		race_active = false
-		race_finished = true
-		beacon.hide()
+	if checkpoint >= route.size():
+		_complete()
 	else:
+		var bonus := maxf(4.0, 9.0 - level * 0.4)
+		time_left += bonus
+		cash += 25
+		_say("%s  +%.0f s" % ["CONTROL" if mode == "race" else "ENTREGADO", bonus], Color("#5afbe6"), 1.2)
 		_show_checkpoint()
 
-func _update_hud() -> void:
-	if race_finished:
-		status.text = "Vuelta completada · %.2f s" % elapsed
-	elif race_active:
-		status.text = "Control %d/%d · %.1f s · %03d km/h" % [checkpoint + 1, ROUTE.size(), elapsed, roundi(absf(speed) * 3.6)]
+func _fail() -> void:
+	var lvl := level
+	_reset()
+	_say("TIEMPO AGOTADO · reintenta el nivel %d" % lvl, Color("#ff5a6b"), 3.5)
+
+func _complete() -> void:
+	var reward := 100 * level + int(maxf(0.0, time_left) * 5.0) + coins_got * 2
+	var msg := "NIVEL %d COMPLETADO  +$%d" % [level, reward]
+	if mode == "race" and not rival_done:
+		reward += 200
+		msg += "  · Rival derrotado +$200"
+	cash += reward
+	level += 1
+	best_level = maxi(best_level, level)
+	_save_game()
+	_reset()
+	_say(msg, Color("#ffd23a"), 5.0)
+
+func _remaining() -> float:
+	var subject := car if driving else player
+	var r := subject.position.distance_to(route[checkpoint])
+	for i in range(checkpoint, route.size() - 1):
+		r += route[i].distance_to(route[i + 1])
+	return r
+
+func _update_hud(dt: float) -> void:
+	toast_t -= dt
+	toast.modulate.a = clampf(toast_t * 2.0, 0.0, 1.0)
+	cash_label.text = "$%d  ·  %s" % [cash, RANKS[_rank()]]
+	nitro_bar.value = nitro
+	var kind := "CARRERA" if mode == "race" else "REPARTO"
+	if activity_on:
+		var line := "%s %d · punto %d/%d · %.1f s · %03d km/h" % [kind, level, mini(checkpoint + 1, route.size()), route.size(), time_left, roundi(absf(speed) * 3.6)]
+		if combo > 1:
+			line += " · combo x%d" % (1 + combo / 5)
+		status.text = line
 	else:
-		status.text = "Sube al coche rosa para iniciar la contrarreloj"
-	detail.text = "WASD  Conducir   ESPACIO  Freno de mano   F  Salir detenido   R  Reiniciar" if driving else "WASD  Caminar   RATÓN  Cámara   F  Subir   ESPACIO  Saltar   R  Reiniciar"
+		status.text = "Nivel %d (%s) · mejor nivel %d" % [level, kind, best_level]
+	if mode == "race" and activity_on and rival.visible:
+		detail.text = "Rival: " + ("TE HA GANADO" if rival_done else ("vas ADELANTE" if _remaining() < rival_total - rival_d else "vas ATRAS"))
+	elif touch:
+		detail.text = "Joystick mover · arrastra: camara · COCHE sube/baja · NITRO acelera"
+	elif driving:
+		detail.text = "WASD Conducir  ESPACIO Freno  E Nitro  F Salir  R Reaparecer (-3 s)"
+	else:
+		detail.text = "WASD Caminar  RATON Camara  F Subir  ESPACIO Saltar  SHIFT Correr  R Reaparecer"
+
+func _selftest_step() -> void:
+	st_frame += 1
+	if st_frame == 5:
+		_toggle_vehicle()
+	elif activity_on and st_frame % 12 == 0:
+		car.position = route[checkpoint] + Vector3(0, 0.67, 0)
+	elif not activity_on and not driving and st_frame % 30 == 0:
+		player.position = car.position + Vector3(1.5, 0.3, 0)
+		_toggle_vehicle()
+	if st_frame == 700:
+		print("SELFTEST level=", level, " cash=", cash, " mode=", mode, " traffic=", traffic.size(), " coins=", coins.size())
+		get_tree().quit()

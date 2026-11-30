@@ -5,4 +5,4 @@ shot*.png.import
 .godot/
 *.apk
 *.aab
-export_presets.cfg
+build/

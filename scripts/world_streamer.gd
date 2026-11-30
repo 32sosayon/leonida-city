@@ -40,6 +40,9 @@ func setup(p_assets: SAAssets, p_dir: String) -> void:
 	assets = p_assets
 	data_dir = p_dir
 	baked_dir = ProjectSettings.globalize_path("res://baked")
+	if not FileAccess.file_exists(baked_dir.path_join("index.json")) or not FileAccess.file_exists(baked_dir.path_join("textures.json")):
+		push_warning("WorldStreamer: falta res://baked (ejecuta tools/bake_chunks.js); mundo desactivado")
+		return
 	var idx = JSON.parse_string(FileAccess.get_file_as_string(baked_dir.path_join("index.json")))
 	for k in idx:
 		available[str(k)] = true
