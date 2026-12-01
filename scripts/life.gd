@@ -539,11 +539,11 @@ func _update_trip(dt: float, subject: Node3D) -> void:
 			continue
 		(m["mesh"] as MeshInstance3D).rotate_object_local(Vector3.UP, dt * 1.5)
 		if trip_cd <= 0.0 and trip_t <= 0.0 and subject.position.distance_to((m["pos"] as Vector3) + Vector3(0, 1, 0)) < 3.2:
-			trip_t = 14.0
+			trip_t = 0.0
 			trip_cd = 30.0
 			stats["tripped"] += 1
 			var line: String = ENTITY_LINES[g.lrng.randi() % ENTITY_LINES.size()]
-			_toast("PORTAL  dinero x2 · " + line, Color("#d98cff"), 4.0)
+			_toast("PORTAL · " + line, Color("#d98cff"), 4.0)
 			speak(line)
 	if trip_t > 0.0:
 		trip_t -= dt
