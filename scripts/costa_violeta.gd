@@ -70,6 +70,18 @@ var coins_got := 0
 var selftest := false
 var st_frame := 0
 var life: Life
+var perf: PerfGovernor
+var car_vis: Node3D
+var smoke: CPUParticles3D
+var prev_speed := 0.0
+var coyote := 0.0
+var jump_buf := 0.0
+var was_driving := false
+var city: InfiniteCity
+var look: CostaLook
+var day_cycle: DayNight
+var in_city := false
+var code_buf := ""
 var wanted := 0
 var wanted_t := 0.0
 var armor := 0
@@ -91,10 +103,21 @@ func _ready() -> void:
 	_build_district()
 	_build_actors()
 	_build_hud()
+	_build_vehicle_fx()
 	_build_rival()
 	life = Life.new()
 	add_child(life)
 	life.setup(self)
+	city = InfiniteCity.new()
+	add_child(city)
+	city.setup(self)
+	look = CostaLook.new()
+	add_child(look)
+	look.setup(day_cycle, pivot)
+	perf = PerfGovernor.new()
+	add_child(perf)
+	perf.setup(get_viewport(), day_cycle.sun)
+	perf.on_quality = _on_quality
 	_load_game()
 	if touch:
 		tc = TouchControls.new()
@@ -110,7 +133,7 @@ func _register_actions() -> void:
 	var bindings := {
 		"coast_forward": KEY_W, "coast_back": KEY_S, "coast_left": KEY_A,
 		"coast_right": KEY_D, "coast_brake": KEY_SPACE, "coast_sprint": KEY_SHIFT,
-		"coast_use": KEY_F, "coast_reset": KEY_R, "coast_nitro": KEY_E, "coast_act": KEY_Q
+		"coast_use": KEY_F, "coast_reset": KEY_R, "coast_nitro": KEY_E, "coast_act": KEY_Q, "coast_cine": KEY_C
 	}
 	for action: String in bindings:
 		if not InputMap.has_action(action):
@@ -125,6 +148,7 @@ func _light_world() -> void:
 	cycle.hour = 18.9
 	cycle.rate = 0.012
 	cycle.setup(self)
+	day_cycle = cycle
 	cycle.env.adjustment_saturation = 1.10
 	cycle.env.adjustment_contrast = 1.05
 	cycle.env.fog_density = 0.0015
@@ -323,6 +347,44 @@ func _build_actors() -> void:
 		_box(beacon, Vector3(side_k * 2.65, 1.25, 0), Vector3(0.16, 2.5, 0.16), Color("#5afbe6"), false, 1.7)
 	_box(beacon, Vector3(0, 2.5, 0), Vector3(5.45, 0.13, 0.15), Color("#5afbe6"), false, 1.7)
 
+
+func _on_quality(lvl: int) -> void:
+	if look != null and look.flies != null:
+		look.flies.amount = [18, 40, 70][lvl]
+	if day_cycle != null:
+		day_cycle.env.glow_enabled = lvl >= 1
+
+func _build_vehicle_fx() -> void:
+	car_vis = Node3D.new()
+	car.add_child(car_vis)
+	for c in car.get_children():
+		if c is MeshInstance3D:
+			car.remove_child(c)
+			car_vis.add_child(c)
+	smoke = CPUParticles3D.new()
+	smoke.amount = 40
+	smoke.lifetime = 0.9
+	smoke.emitting = false
+	smoke.local_coords = false
+	smoke.direction = Vector3(0, 1, 0)
+	smoke.spread = 40.0
+	smoke.initial_velocity_min = 0.6
+	smoke.initial_velocity_max = 1.6
+	smoke.gravity = Vector3(0, 0.4, 0)
+	smoke.scale_amount_min = 0.5
+	smoke.scale_amount_max = 1.3
+	var sm := SphereMesh.new()
+	sm.radius = 0.35
+	sm.height = 0.7
+	sm.radial_segments = 6
+	sm.rings = 3
+	var mt := StandardMaterial3D.new()
+	mt.albedo_color = Color(0.85, 0.85, 0.92, 0.45)
+	mt.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	sm.material = mt
+	smoke.mesh = sm
+	smoke.position = Vector3(0, 0.1, 2.0)
+	car.add_child(smoke)
 
 func _fs(n: int) -> int:
 	return int(n * (1.35 if touch else 1.0))
@@ -725,9 +787,45 @@ func _reset() -> void:
 	speed = 0.0
 	_setup_level()
 	pivot.position = START + Vector3.UP * 0.55
+	call_deferred("_reset_interp")
 	_say("Sube al coche rosa (F) para empezar el nivel %d" % level, Color("#b4e9e4"), 4.0)
 
+func _reset_interp() -> void:
+	car.reset_physics_interpolation()
+	player.reset_physics_interpolation()
+	pivot.reset_physics_interpolation()
+
+func enter_city() -> void:
+	if in_city or life.menu_open:
+		return
+	_reset()
+	in_city = true
+	city.enter()
+	var o := InfiniteCity.ORIGIN
+	player.position = o + Vector3(3, 0.6, 3)
+	car.position = o + Vector3(0, 0.67, 8)
+	car.rotation = Vector3.ZERO
+	pivot.position = player.position
+	beacon.hide()
+	_say("CIUDAD INFINITA  (escribe 'costa' o usa la plaza para volver)", Color("#5afbe6"), 4.0)
+
+func leave_city() -> void:
+	if not in_city:
+		return
+	in_city = false
+	city.leave()
+	_reset()
+
 func _respawn(penalty := true) -> void:
+	call_deferred("_reset_interp")
+	if in_city:
+		car.position = city.safe_pos
+		car.velocity = Vector3.ZERO
+		speed = 0.0
+		if not driving:
+			player.position = city.safe_pos + Vector3(2.0, 0.5, 0)
+			player.velocity = Vector3.ZERO
+		return
 	var prev := CAR_START if checkpoint == 0 else route[checkpoint - 1]
 	var target: Vector3 = route[mini(checkpoint, route.size() - 1)]
 	var dir := target - prev
@@ -749,6 +847,12 @@ func _respawn(penalty := true) -> void:
 
 # ---------- Entrada ----------
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.unicode > 0:
+		code_buf = (code_buf + char(event.unicode).to_lower()).right(8)
+		if code_buf.ends_with("gato") and not in_city:
+			enter_city()
+		elif code_buf.ends_with("costa") and in_city:
+			leave_city()
 	if touch:
 		return
 	if event.is_action_pressed("ui_cancel"):
@@ -768,6 +872,15 @@ func _physics_process(dt: float) -> void:
 		_respawn(activity_on)
 	if Input.is_action_just_pressed("coast_use"):
 		_toggle_vehicle()
+	if Input.is_action_just_pressed("coast_cine"):
+		perf.toggle_cine()
+		_say("MODO CINE 24 fps" if perf.cine else "60 fps", Color("#ffffff"), 1.5)
+	if tc != null:
+		tc.set_mode("car" if driving else "foot")
+	if driving != was_driving:
+		was_driving = driving
+		if touch:
+			Input.vibrate_handheld(40)
 	var input := Input.get_vector("coast_left", "coast_right", "coast_forward", "coast_back")
 	if driving:
 		_drive(input, dt)
@@ -782,6 +895,8 @@ func _physics_process(dt: float) -> void:
 	_update_hunters(dt)
 	_update_crates(dt, subject)
 	life.update(dt, subject)
+	if in_city:
+		city.update(dt, subject)
 	_update_activity(dt)
 	pivot.position = pivot.position.lerp(subject.position + Vector3.UP * (1.16 if driving else 0.57), 1.0 - exp(-12.0 * dt))
 	pivot.rotation = Vector3(pitch, heading, 0)
@@ -821,7 +936,7 @@ func _toggle_vehicle() -> void:
 		player.collision_layer = 0
 		player.collision_mask = 0
 		heading = car.rotation.y
-		if not activity_on:
+		if not activity_on and not in_city:
 			_start_activity()
 
 func _walk(input: Vector2, dt: float) -> void:
@@ -830,8 +945,12 @@ func _walk(input: Vector2, dt: float) -> void:
 	player.velocity.x = move_toward(player.velocity.x, target.x, 30.0 * dt)
 	player.velocity.z = move_toward(player.velocity.z, target.z, 30.0 * dt)
 	player.velocity.y -= 24.0 * dt
-	if player.is_on_floor() and Input.is_action_just_pressed("coast_brake"):
+	coyote = 0.12 if player.is_on_floor() else maxf(0.0, coyote - dt)
+	jump_buf = 0.12 if Input.is_action_just_pressed("coast_brake") else maxf(0.0, jump_buf - dt)
+	if coyote > 0.0 and jump_buf > 0.0:
 		player.velocity.y = 6.9
+		coyote = 0.0
+		jump_buf = 0.0
 	if dir.length_squared() > 0.01:
 		avatar.rotation.y = lerp_angle(avatar.rotation.y, atan2(-dir.x, -dir.z), 1.0 - exp(-14.0 * dt))
 	player.move_and_slide()
@@ -866,6 +985,13 @@ func _drive(input: Vector2, dt: float) -> void:
 			hit_cd = 0.6
 		speed = move_toward(speed, 0.0, 35.0 * dt)
 	heading = lerp_angle(heading, car.rotation.y, 1.0 - exp(-4.2 * dt))
+	var lat := current.dot(car.basis.x)
+	var roll_t := -input.x * clampf(speed / 30.0, -1.0, 1.0) * 0.07
+	var pitch_t := clampf(-(speed - prev_speed) / maxf(dt, 0.001) * 0.002, -0.05, 0.05)
+	car_vis.rotation.z = lerpf(car_vis.rotation.z, roll_t, 1.0 - exp(-8.0 * dt))
+	car_vis.rotation.x = lerpf(car_vis.rotation.x, pitch_t, 1.0 - exp(-8.0 * dt))
+	prev_speed = speed
+	smoke.emitting = absf(speed) > 8.0 and (absf(lat) > 3.0 or handbrake)
 	for wheel in wheels:
 		wheel.rotate_object_local(Vector3.UP, speed * dt / 0.34)
 
@@ -1055,6 +1181,8 @@ func _update_hud(dt: float) -> void:
 		status.text = "Nivel %d (%s) · mejor nivel %d" % [level, kind, best_level]
 	if mode == "race" and activity_on and rival.visible:
 		detail.text = "Rival: " + ("TE HA GANADO" if rival_done else ("vas ADELANTE" if _remaining() < rival_total - rival_d else "vas ATRAS"))
+	elif in_city:
+		detail.text = city.hud_line()
 	elif touch:
 		detail.text = "Joystick mover · arrastra: camara · COCHE sube/baja · NITRO acelera"
 	elif driving:
@@ -1076,6 +1204,18 @@ func _selftest_step() -> void:
 	if st_frame == 100 and mode != "arena":
 		add_wanted(3)
 		life.level_hack()
+	if st_frame == 200 and "--city" in OS.get_cmdline_user_args():
+		enter_city()
+	if st_frame == 400 and in_city:
+		city._build(InfiniteCity.GATO_CHUNK)
+		var gp := city.gato
+		print("CITY chunks=", city.chunks.size(), " gato=", gp != null)
+		if gp != null:
+			player.position = gp.global_position + Vector3(0, 1, 0)
+			driving = false
+	if st_frame == 500 and in_city:
+		print("CITY gato_found=", city.gato_found, " cash=", cash, " chunks=", city.chunks.size())
+		leave_city()
 	if st_frame == 650:
 		print("ARENA hunters=", hunters.size(), " hp=", arena_hp)
 	if st_frame == 700:

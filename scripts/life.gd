@@ -100,6 +100,7 @@ func setup(game: Node) -> void:
 		_marker(p, "portal", "", Color("#c040ff"), Vector3.ZERO)
 	for p: Vector3 in GARDENS:
 		_marker(p, "garden", "Huerto", Color("#7dff7d"), Vector3(1.6, 0.25, 1.6))
+	_marker(Vector3(17, 0, 22), "gate", "CIUDAD INFINITA  [Q]", Color("#5afbe6"), Vector3(1.2, 2.6, 0.4))
 	_marker(PET_SPOT, "pet", "Perro callejero [Q]", Color("#ffb070"), Vector3(0.5, 0.5, 0.9))
 
 func _build_ui() -> void:
@@ -331,6 +332,8 @@ func _prompt_for(m: Dictionary) -> String:
 			return ["[Q] plantar semilla ($20)", "creciendo... %ds" % int(maxf(0.0, 45.0 - float(m["t"]))), "[Q] cosechar"][int(m["state"])]
 		"pet":
 			return "[Q] adoptar al perro"
+		"gate":
+			return "[Q] viajar a la Ciudad Infinita"
 	return ""
 
 func _tap(m: Dictionary) -> void:
@@ -351,6 +354,8 @@ func _tap(m: Dictionary) -> void:
 				(m["node"] as Node3D).hide()
 		"bank":
 			_toast("Mantén Q 12 s para el golpe (nivel 3+)", Color("#5afbe6"))
+		"gate":
+			g.enter_city()
 
 func _hold_done(m: Dictionary) -> void:
 	match m["type"]:
