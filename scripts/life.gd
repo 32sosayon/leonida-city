@@ -102,6 +102,7 @@ func setup(game: Node) -> void:
 	for p: Vector3 in GARDENS:
 		_marker(p, "garden", "Huerto", Color("#7dff7d"), Vector3(1.6, 0.25, 1.6))
 	_marker(Vector3(17, 0, 22), "gate", "CIUDAD INFINITA  [Q]", Color("#5afbe6"), Vector3(1.2, 2.6, 0.4))
+	_marker(Vector3(18, 0, -8), "altar", "ALTAR DEL DRAGON  [Q]", Color("#ff6a1a"), Vector3(1.6, 1.2, 1.6))
 	_marker(PET_SPOT, "pet", "Perro callejero [Q]", Color("#ffb070"), Vector3(0.5, 0.5, 0.9))
 
 func _build_ui() -> void:
@@ -279,7 +280,7 @@ func _interact(dt: float) -> void:
 	var near := {}
 	if not g.driving and not menu_open:
 		near = _nearest(3.4)
-	ctx = "" if near.is_empty() else {"shop": "TIENDA", "bank": "BANCO", "ore": "MINAR", "fish": "PESCAR", "garden": "HUERTO", "pet": "ADOPTAR", "gate": "VIAJAR"}.get(near["type"], "ACCION")
+	ctx = "" if near.is_empty() else {"shop": "TIENDA", "bank": "BANCO", "ore": "MINAR", "fish": "PESCAR", "garden": "HUERTO", "pet": "ADOPTAR", "gate": "VIAJAR", "altar": "INVOCAR"}.get(near["type"], "ACCION")
 	if near.is_empty():
 		hold_t = 0.0
 		prompt.text = ""
@@ -336,6 +337,8 @@ func _prompt_for(m: Dictionary) -> String:
 			return "[Q] adoptar al perro"
 		"gate":
 			return "[Q] viajar a la Ciudad Infinita"
+		"altar":
+			return "[Q] invocar al dragon (45 s de caos)"
 	return ""
 
 func _tap(m: Dictionary) -> void:
@@ -358,6 +361,9 @@ func _tap(m: Dictionary) -> void:
 			_toast("Mantén Q 12 s para el golpe (nivel 3+)", Color("#5afbe6"))
 		"gate":
 			g.enter_city()
+		"altar":
+			g.spawn_dragon()
+			m["cd"] = Time.get_ticks_msec() + 60000.0
 
 func _hold_done(m: Dictionary) -> void:
 	match m["type"]:

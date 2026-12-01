@@ -74,6 +74,7 @@ var life: Life
 var body_parts: Dictionary = {}
 var hair_len := 0.3
 var selfie := false
+var boss: BossDragon
 var hair_acc := 0.0
 var peds: Array[Dictionary] = []
 var walk_t := 0.0
@@ -169,6 +170,8 @@ func _ready() -> void:
 		level = 3
 	_reset()
 	selfie = _cli().has("--selfie")
+	if _cli().has("--dragon"):
+		spawn_dragon()
 	if _cli().has("--drive"):
 		driving = true
 		player.hide()
@@ -365,6 +368,15 @@ func _animate_avatar(dt: float, hspeed: float) -> void:
 		hair_len = 0.05
 		People.set_hair_len(body_parts, hair_len)
 		_say("Corte de pelo! (crece con el tiempo)", Color("#ffffff"), 1.8)
+
+func spawn_dragon() -> void:
+	if boss != null and is_instance_valid(boss):
+		return
+	boss = BossDragon.new()
+	add_child(boss)
+	boss.setup(self)
+	add_wanted(2)
+	_say("EL DRAGON HA LLEGADO! Huye o sobrevive 45 s", Color("#ff6a1a"), 3.0)
 
 func _build_peds() -> void:
 	var prng := RandomNumberGenerator.new()
