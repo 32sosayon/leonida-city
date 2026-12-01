@@ -49,6 +49,7 @@ var cur_speed := 0.0
 var turn_rate := 0.0
 var fire_cd := 0.0
 var _scan_t := 0.6
+var grudge := false   # memoria: este civil recuerda que el jugador le hizo daño
 var dead := false
 var _tick_mod := 0
 
@@ -295,6 +296,8 @@ func take_damage(amount: float, impulse := Vector3.ZERO, from_player := true) ->
 	if health <= 0.0:
 		destroy(impulse, false)
 		return
+	if from_player and faction == "civ":
+		grudge = true
 	var scene := get_tree().current_scene
 	if has_gun and (faction != "grove" or from_player) and randf() < temper:
 		state = "attack"
@@ -363,6 +366,12 @@ func _physics_process(delta: float) -> void:
 							state = "flee"
 							state_t = 4.0
 						break
+		if grudge and player != null and not emergency_response and state != "flee" and state != "follow" and dist_to_player < 14.0:
+			state = "flee"
+			state_t = 6.0
+			dir = (global_position - player.global_position)
+			dir.y = 0.0
+			dir = dir.normalized() if dir.length_squared() > 0.01 else dir
 		if player != null and not emergency_response and state != "attack" and state != "flee":
 			if faction == "police" and wanted > 0 and dist_to_player < 42.0:
 				state = "attack"
