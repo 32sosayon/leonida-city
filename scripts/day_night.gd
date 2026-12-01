@@ -97,7 +97,7 @@ func apply() -> void:
 	var neon_night := Color(0.28, 0.08, 0.38)
 	var amb_base := (k["hor"] as Color).lerp(Color(0.78, 0.84, 0.95), 0.58)
 	env.ambient_light_color = amb_base.lerp(neon_night, night * 0.55)
-	env.ambient_light_energy = float(k["amb"]) * 1.2
+	env.ambient_light_energy = float(k["amb"]) * 1.2 + night * 0.7
 	env.fog_light_color = k["fog"]
 	# Niebla más espesa de noche con tinte neon
 	env.fog_density = 0.0009 + night * 0.0005
@@ -111,7 +111,7 @@ func apply() -> void:
 	sun.light_color = k["sun"]
 	sun.light_energy = float(k["se"]) * smoothstep(-0.04, 0.14, dir.y)
 	sun.look_at_from_position(dir * 200.0, Vector3.ZERO, Vector3.UP)
-	moon.light_energy = night * 0.42
+	moon.light_energy = night * 0.9
 	moon.look_at_from_position(Vector3(-dir.x, maxf(0.4, -dir.y), -dir.z) * 200.0, Vector3.ZERO, Vector3.UP)
 	sun.visible = sun.light_energy > 0.01
 
