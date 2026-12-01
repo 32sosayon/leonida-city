@@ -9,5 +9,6 @@
   <rect x="9" y="9" width="174" height="174" rx="30" fill="none" stroke="#a855f7" stroke-width="5"/>
   <path d="M0 132 L192 92" stroke="#ff4fd8" stroke-width="3" opacity="0.55"/>
   <path d="M0 150 L192 110" stroke="#22d3ee" stroke-width="2" opacity="0.45"/>
-  <text x="96" y="120" font-family="Arial, Helvetica, sans-serif" font-size="82" font-weight="bold" text-anchor="middle" fill="#ff6fe0">LC</text>
+  <path d="M 54 56 V 136 H 92" fill="none" stroke="#ff6fe0" stroke-width="15" stroke-linecap="square" stroke-linejoin="miter"/>
+  <path d="M 142 60 A 38 38 0 1 0 142 136" fill="none" stroke="#ff6fe0" stroke-width="15" stroke-linecap="round"/>
 </svg>
