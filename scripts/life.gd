@@ -16,6 +16,8 @@ const ORES := [Vector3(22, 0, -62), Vector3(22, 0, -38), Vector3(22, 0, -12), Ve
 const FISH_SPOTS := [Vector3(26.5, 0, -30), Vector3(26.5, 0, 12), Vector3(26.5, 0, 48)]
 const PORTALS := [Vector3(19, 0, -66), Vector3(-92.5, 0, -35)]
 const GARDENS := [Vector3(13, 0, 40), Vector3(13, 0, 46)]
+const DOORS := [Vector3(-9.6, 0, -37), Vector3(-9.6, 0, -3), Vector3(-9.6, 0, 31)]
+const INT := Vector3(400, 0, 0)
 const PET_SPOT := Vector3(18, 0, 28)
 const CHAPTERS := [
 	{"t": "Cap. 1 - Apagon en Costa Violeta", "goal": "Vende o compra en una tienda [Q]", "key": "sold", "n": 1,
@@ -71,6 +73,11 @@ var chap := 0
 var pet_on := false
 var markers: Array[Dictionary] = []
 var hold_t := 0.0
+var house_ret := Vector3.ZERO
+var inside := false
+var inside_t := 0.0
+var alarm := false
+var resident: Node3D
 var ctx := ""
 var fish_state := ""
 var fish_t := 0.0
@@ -103,6 +110,9 @@ func setup(game: Node) -> void:
 		_marker(p, "garden", "Huerto", Color("#7dff7d"), Vector3(1.6, 0.25, 1.6))
 	_marker(Vector3(17, 0, 22), "gate", "CIUDAD INFINITA  [Q]", Color("#5afbe6"), Vector3(1.2, 2.6, 0.4))
 	_marker(Vector3(18, 0, -8), "altar", "ALTAR DEL DRAGON  [Q]", Color("#ff6a1a"), Vector3(1.6, 1.2, 1.6))
+	for dp: Vector3 in DOORS:
+		_marker(dp, "door", "CASA  [Q] entrar", Color("#ffcf8a"), Vector3(1.4, 2.4, 0.3))
+	_build_house()
 	_marker(PET_SPOT, "pet", "Perro callejero [Q]", Color("#ffb070"), Vector3(0.5, 0.5, 0.9))
 
 func _build_ui() -> void:
@@ -173,6 +183,90 @@ func _glow(col: Color, e := 1.8) -> StandardMaterial3D:
 	m.emission_energy_multiplier = e
 	return m
 
+func _hbox(at: Vector3, size: Vector3, col: Color, glow := 0.0, solid := false) -> void:
+	var mi := MeshInstance3D.new()
+	var b := BoxMesh.new()
+	b.size = size
+	mi.mesh = b
+	mi.position = at
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col
+	m.roughness = 0.8
+	if glow > 0.0:
+		m.emission_enabled = true
+		m.emission = col
+		m.emission_energy_multiplier = glow
+	mi.material_override = m
+	mi.layers = 2
+	add_child(mi)
+	if solid:
+		var sb := StaticBody3D.new()
+		sb.collision_layer = 1
+		var cs := CollisionShape3D.new()
+		var bs := BoxShape3D.new()
+		bs.size = size
+		cs.shape = bs
+		sb.add_child(cs)
+		sb.position = at
+		add_child(sb)
+
+func _build_house() -> void:
+	_hbox(INT + Vector3(0, -0.25, 0), Vector3(12, 0.5, 12), Color("#8a6a4a"), 0.0, true)
+	_hbox(INT + Vector3(0, 3.25, 0), Vector3(12, 0.5, 12), Color("#9a8a78"), 0.0, true)
+	for sx: float in [-1.0, 1.0]:
+		_hbox(INT + Vector3(sx * 6.25, 1.5, 0), Vector3(0.5, 3.0, 12), Color("#8a7a68"), 0.0, true)
+		_hbox(INT + Vector3(0, 1.5, sx * 6.25), Vector3(12, 3.0, 0.5), Color("#8a7a68"), 0.0, true)
+	var lamp := OmniLight3D.new()
+	lamp.position = INT + Vector3(0, 2.6, 0)
+	lamp.light_energy = 2.2
+	lamp.omni_range = 16.0
+	lamp.light_color = Color("#ffe2b0")
+	lamp.light_cull_mask = 3
+	if g.day_cycle != null:
+		g.day_cycle.sun.light_cull_mask = 0xFFFFF & ~2
+		g.day_cycle.env.ambient_light_energy = g.day_cycle.env.ambient_light_energy
+	add_child(lamp)
+	_hbox(INT + Vector3(-4.5, 0.4, -3.0), Vector3(2.8, 0.8, 1.2), Color("#4a6aa0"), 0.0, true)
+	_hbox(INT + Vector3(0, 0.3, -2.5), Vector3(2.0, 0.6, 1.2), Color("#7a4a30"), 0.0, true)
+	_hbox(INT + Vector3(0.0, 1.6, -5.9), Vector3(2.2, 1.2, 0.15), Color("#78b8ff"), 1.6)
+	_marker(INT + Vector3(4, 0, -4), "loot", "Caja fuerte", Color("#ffd23a"), Vector3(0.9, 0.9, 0.9))
+	_marker(INT + Vector3(-1, 0, -4.5), "loot", "Joyas", Color("#ff58b6"), Vector3(0.6, 0.5, 0.6))
+	_marker(INT + Vector3(0, 0, 4.5), "exit", "SALIR  [Q]", Color("#ffffff"), Vector3(1.4, 2.4, 0.3))
+	resident = Node3D.new()
+	resident.position = INT + Vector3(-3.5, 1.0, 2.5)
+	add_child(resident)
+	var holder := Node3D.new()
+	resident.add_child(holder)
+	var prng := RandomNumberGenerator.new()
+	prng.seed = 99
+	var spec := People.random_spec(prng)
+	spec["hair_len"] = 0.9
+	spec["style"] = "largo"
+	People.build(holder, spec)
+	resident.rotation.z = PI * 0.5
+	resident.position.y = 0.8
+
+func _enter_house(door: Vector3) -> void:
+	house_ret = door + Vector3(1.6, 0.0, 0.0)
+	_tp(INT + Vector3(0, 1.0, 0.5))
+	inside = true
+	inside_t = 0.0
+	alarm = false
+	resident.rotation.z = PI * 0.5
+	resident.position.y = 0.8
+	_toast("Shhh... el residente duerme. Roba rapido.", Color("#ffcf8a"), 2.5)
+
+func _exit_house() -> void:
+	_tp(house_ret + Vector3(0, 1.0, 0))
+	inside = false
+
+func _tp(p: Vector3) -> void:
+	g.player.global_position = p
+	g.player.velocity = Vector3.ZERO
+	g.player.reset_physics_interpolation()
+	g.pivot.global_position = p
+	g.pivot.reset_physics_interpolation()
+
 func _marker(p: Vector3, type: String, label: String, col: Color, size: Vector3) -> void:
 	var n := Node3D.new()
 	n.position = p
@@ -216,6 +310,14 @@ func _marker(p: Vector3, type: String, label: String, col: Color, size: Vector3)
 
 # ---------- Bucle ----------
 func update(dt: float, subject: Node3D) -> void:
+	if inside:
+		inside_t += dt
+		if inside_t > 9.0 and not alarm:
+			alarm = true
+			resident.rotation.z = 0.0
+			resident.position.y = 1.0
+			g.add_wanted(1)
+			_toast("¡LADRON! El residente llamo a la policia", Color("#ff5a6b"), 3.0)
 	trip_cd = maxf(0.0, trip_cd - dt)
 	_update_trip(dt, subject)
 	_update_pet(dt, subject)
@@ -280,7 +382,13 @@ func _interact(dt: float) -> void:
 	var near := {}
 	if not g.driving and not menu_open:
 		near = _nearest(3.4)
-	ctx = "" if near.is_empty() else {"shop": "TIENDA", "bank": "BANCO", "ore": "MINAR", "fish": "PESCAR", "garden": "HUERTO", "pet": "ADOPTAR", "gate": "VIAJAR", "altar": "INVOCAR"}.get(near["type"], "ACCION")
+	if near.is_empty() and not g.driving and not menu_open:
+		for pd: Dictionary in g.peds:
+			var pn: Node3D = pd["node"]
+			if pn.visible and float(pd.get("down", 0.0)) <= 0.0 and pn.global_position.distance_to(g.player.global_position) < 2.2:
+				near = {"type": "ped", "pos": pn.global_position, "cd": 0.0, "ref": pd, "node": pn}
+				break
+	ctx = "" if near.is_empty() else {"shop": "TIENDA", "bank": "BANCO", "ore": "MINAR", "fish": "PESCAR", "garden": "HUERTO", "pet": "ADOPTAR", "gate": "VIAJAR", "altar": "INVOCAR", "door": "ENTRAR", "exit": "SALIR", "loot": "ROBAR", "ped": "ROBAR"}.get(near["type"], "ACCION")
 	if near.is_empty():
 		hold_t = 0.0
 		prompt.text = ""
@@ -297,6 +405,10 @@ func _interact(dt: float) -> void:
 			need = 12.0
 		"ore":
 			need = 1.5
+		"loot":
+			need = 3.0
+		"ped":
+			need = 2.0
 	prompt.text = _prompt_for(near)
 	var act := Input.is_action_pressed("coast_act")
 	var just := Input.is_action_just_pressed("coast_act")
@@ -339,6 +451,14 @@ func _prompt_for(m: Dictionary) -> String:
 			return "[Q] viajar a la Ciudad Infinita"
 		"altar":
 			return "[Q] invocar al dragon (45 s de caos)"
+		"door":
+			return "[Q] entrar a la casa"
+		"exit":
+			return "[Q] salir a la calle"
+		"loot":
+			return "mantener Q: robar" + ("  (¡el residente despierta!)" if alarm else "")
+		"ped":
+			return "mantener Q: robar al peaton"
 	return ""
 
 func _tap(m: Dictionary) -> void:
@@ -361,6 +481,10 @@ func _tap(m: Dictionary) -> void:
 			_toast("Mantén Q 12 s para el golpe (nivel 3+)", Color("#5afbe6"))
 		"gate":
 			g.enter_city()
+		"door":
+			_enter_house(m["pos"])
+		"exit":
+			_exit_house()
 		"altar":
 			g.spawn_dragon()
 			m["cd"] = Time.get_ticks_msec() + 60000.0
@@ -384,6 +508,22 @@ func _hold_done(m: Dictionary) -> void:
 			stats["bank"] += 1
 			m["cd"] = Time.get_ticks_msec() + 90000.0
 			_toast("GOLPE AL BANCO  +$%d" % take2, Color("#5afbe6"), 3.0)
+		"loot":
+			var tk: int = 200 + g.lrng.randi_range(0, 400)
+			g.add_cash(tk)
+			stats["robbed"] += 1
+			m["cd"] = Time.get_ticks_msec() + 120000.0
+			(m["node"] as Node3D).hide()
+			g.get_tree().create_timer(120.0).timeout.connect(func() -> void: (m["node"] as Node3D).show())
+			_toast("ROBO EN CASA  +$%d" % tk, Color("#ffd23a"), 2.0)
+		"ped":
+			var tk2: int = 20 + g.lrng.randi_range(0, 70)
+			g.add_cash(tk2)
+			stats["robbed"] += 1
+			(m["ref"] as Dictionary)["down"] = 3.0
+			if g.lrng.randf() < 0.5:
+				g.add_wanted(1)
+			_toast("Robaste a un peaton +$%d" % tk2, Color("#ff9a6b"), 1.6)
 		"ore":
 			var item := _roll(ORE_TABLE)
 			inv[item] = int(inv.get(item, 0)) + 1
@@ -645,3 +785,25 @@ func level_hack() -> void:
 			_update_trip(0.1, g.player)
 			break
 	print("LIFE stats=", stats, " inv=", inv, " chap=", chap, " trip=", trip_t, " pet=", pet_on, " armor=", g.armor)
+
+func house_test() -> void:
+	var cash0: int = g.cash
+	_enter_house(DOORS[0])
+	await g.get_tree().physics_frame
+	await g.get_tree().physics_frame
+	var in_pos: Vector3 = g.player.global_position
+	print("HOUSE entrar: pos=%s dentro=%s" % [in_pos.snapped(Vector3(0.1, 0.1, 0.1)), inside])
+	var floor_ok: bool = in_pos.distance_to(INT) < 7.0 and in_pos.y > -0.5
+	for m in markers:
+		if m["type"] == "loot":
+			_hold_done(m)
+			break
+	print("HOUSE robo: cash %d -> %d robbed=%d" % [cash0, g.cash, stats["robbed"]])
+	inside_t = 9.5
+	update(0.1, g.player)
+	print("HOUSE alarma=%s buscado=%d" % [alarm, g.wanted])
+	_exit_house()
+	await g.get_tree().physics_frame
+	print("HOUSE salir: pos=%s dentro=%s" % [g.player.global_position.snapped(Vector3(0.1, 0.1, 0.1)), inside])
+	print("HOUSE resultado: ", "PASS" if (floor_ok and g.cash > cash0 and alarm and not inside and g.player.global_position.x < -5.0) else "FAIL")
+	g.get_tree().quit()

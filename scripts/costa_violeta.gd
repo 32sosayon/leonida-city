@@ -172,6 +172,10 @@ func _ready() -> void:
 	selfie = _cli().has("--selfie")
 	if _cli().has("--dragon"):
 		spawn_dragon()
+	if _cli().has("--casa"):
+		life._enter_house.call_deferred(Life.DOORS[0])
+	if _cli().has("--housetest"):
+		life.house_test.call_deferred()
 	if _cli().has("--drive"):
 		driving = true
 		player.hide()
