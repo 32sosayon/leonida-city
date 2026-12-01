@@ -2,6 +2,7 @@ extends Node3D
 ## COSTA VIOLETA: distrito neon autocontenido (sin assets externos) jugable en PC y movil.
 ## Actividades: CARRERA (checkpoints + rival), REPARTO (entregas), monedas/combos, nitro, trafico, niveles.
 
+const MC := preload("res://mapa_compartido/mapa_compartido.gd")
 const START := Vector3(4.0, 1.0, 26.5)
 const CAR_START := Vector3(2.5, 0.67, 24.0)
 const ROUTE := [
@@ -388,15 +389,34 @@ func _update_peds(dt: float) -> void:
 		node.visible = i < n_show
 		if not node.visible:
 			continue
-		var z := node.position.z + float(d["dir"]) * float(d["speed"]) * dt
+		d["down"] = maxf(0.0, float(d.get("down", 0.0)) - dt)
+		var holder: Node3D = d["holder"]
+		if float(d["down"]) > 0.0:
+			holder.rotation.x = lerpf(holder.rotation.x, -PI * 0.5, 1.0 - exp(-12.0 * dt))
+			node.position.y = 0.3
+			continue
+		holder.rotation.x = lerpf(holder.rotation.x, 0.0, 1.0 - exp(-8.0 * dt))
+		node.position.y = 0.95
+		var threat: Node3D = car if driving else player
+		var tv := absf(car.linear_velocity.length()) if driving else 0.0
+		var dist := threat.global_position.distance_to(node.global_position)
+		var run := 1.0
+		if dist < (9.0 if driving else 3.0) and (tv > 6.0 or not driving):
+			run = 2.4
+			d["dir"] = signf(node.global_position.z - threat.global_position.z) if absf(node.global_position.z - threat.global_position.z) > 0.5 else d["dir"]
+		if driving and tv > 7.0 and dist < 2.4:
+			d["down"] = 4.0
+			add_wanted(1)
+			_say("Atropellaste a un peaton!", Color("#ff5a6b"), 1.6)
+			continue
+		var z := node.position.z + float(d["dir"]) * float(d["speed"]) * run * dt
 		if absf(z) > 60.0:
 			d["dir"] = -float(d["dir"])
 			z = clampf(z, -60.0, 60.0)
 		node.position.z = z
-		node.position.y = 0.95
-		(d["holder"] as Node3D).rotation.y = 0.0 if float(d["dir"]) < 0.0 else PI
-		d["t"] = float(d["t"]) + float(d["speed"]) * dt * 1.6
-		People.animate(d["parts"], float(d["t"]), 0.6)
+		holder.rotation.y = 0.0 if float(d["dir"]) < 0.0 else PI
+		d["t"] = float(d["t"]) + float(d["speed"]) * run * dt * 1.6
+		People.animate(d["parts"], float(d["t"]), 0.6 * run)
 
 func _mesh(parent: Node3D, geometry: Mesh, at: Vector3, tint: Color, glow := 0.0) -> MeshInstance3D:
 	var instance := MeshInstance3D.new()
@@ -456,6 +476,21 @@ func _build_district() -> void:
 			_box(self, Vector3(i * 4.0, 0.005, z), Vector3(1.9, 0.022, 0.14), Color("#f8c878"))
 	var signs := ["HOTEL VIOLETA", "SALON LUNA", "PASEO AZUL", "CLUB MAREA", "RADIO COSTA", "CAFÉ PALMA"]
 	var tones := [Color("#e7aab6"), Color("#84c3b9"), Color("#ece0bf"), Color("#a2b5dc")]
+	var shared: Dictionary = MC.cargar("res://mapa_compartido/mapa_compartido.json")
+	if not shared.is_empty():
+		# Edificios, letreros, palmeras y farolas salen del MAPA COMPARTIDO (mismos datos en todos los juegos).
+		var costa: Dictionary = shared["distritos"]["costa_violeta"]
+		for e: Dictionary in costa["edificios"]:
+			_facade(Vector3(float(e["x"]), 0, float(e["z"])), float(e["alto"]), Color(str(e["tono"])), str(e.get("letrero", "")))
+		for p: Dictionary in costa["palmeras"]:
+			_palm(Vector3(float(p["x"]), 0.0, float(p["z"])), float(p["alto"]))
+		for l: Dictionary in costa["farolas"]:
+			_lamp(Vector3(float(l["x"]), 0, float(l["z"])), Color(str(l["color"])))
+	else:
+		_build_district_fallback(signs, tones)
+	_build_district_rest()
+
+func _build_district_fallback(signs: Array, tones: Array) -> void:
 	for row in range(6):
 		var z := -54.0 + row * 21.0
 		for col in range(4):
@@ -463,6 +498,9 @@ func _build_district() -> void:
 			_facade(Vector3(x, 0, z), rng.randf_range(9.0, 20.0), tones[(row + col) % 4], signs[row] if col == 0 else "")
 		_palm(Vector3(11.0, 0.0, z + 3.0), rng.randf_range(4.2, 6.5))
 		_lamp(Vector3(8.6, 0, z - 4.0), Color("#ffb1ae") if row % 2 == 0 else Color("#68d7ff"))
+
+func _build_district_rest() -> void:
+	var paving := Color("#bda9ac")
 	for i in 30:
 		_box(self, Vector3(27.8, 0.34, -75 + i * 5.1), Vector3(0.23, 0.75, 0.23), Color("#826d78"))
 	_box(self, Vector3(27.8, 0.72, -1), Vector3(0.23, 0.11, 149), Color("#826d78"))
@@ -837,22 +875,60 @@ func _spawn_traffic() -> void:
 		body.collision_mask = 0
 		body.add_to_group("traffic")
 		add_child(body)
-		var hull := BoxShape3D.new()
-		hull.size = Vector3(1.8, 1.0, 4.0)
-		_set_shape(body, hull)
-		var tint := Color.from_hsv(lrng.randf(), 0.55, 0.85)
-		_box(body, Vector3.ZERO, Vector3(1.8, 0.6, 4.0), tint)
-		_box(body, Vector3(0, 0.5, 0.2), Vector3(1.4, 0.5, 1.9), Color("#27384d"))
-		_box(body, Vector3(0, 0.05, -2.02), Vector3(1.4, 0.14, 0.06), Color("#fff0ba"), false, 1.2)
+		var kind := _dress_traffic_car(body)
 		var d := lrng.randf() * loop_len
 		for tries in 12:
 			if (_loop_at(d, 2.5).origin - CAR_START).length() > 35.0:
 				break
 			d = lrng.randf() * loop_len
 		body.global_transform = _loop_at(d, 2.5)
-		traffic.append({"node": body, "d": d, "v": 7.0 + lrng.randf() * 5.0 + level * 0.5, "pause": 0.0})
+		traffic.append({"node": body, "d": d, "v": (7.0 + lrng.randf() * 5.0 + level * 0.5) * float(kind["speed"]), "pause": 0.0, "kind": kind["name"]})
 	if level >= 2:
 		_spawn_truck()
+
+const CAR_KINDS := [
+	{"name": "sedan", "size": Vector3(1.8, 0.6, 4.0), "cab": Vector3(1.4, 0.5, 1.9), "cab_z": 0.2, "speed": 1.0, "w": 3},
+	{"name": "deportivo", "size": Vector3(1.9, 0.5, 4.2), "cab": Vector3(1.3, 0.38, 1.6), "cab_z": 0.3, "speed": 1.35, "w": 2},
+	{"name": "pickup", "size": Vector3(1.95, 0.7, 4.8), "cab": Vector3(1.6, 0.6, 1.5), "cab_z": -0.9, "speed": 0.9, "w": 2},
+	{"name": "furgoneta", "size": Vector3(2.0, 1.1, 4.6), "cab": Vector3(1.8, 0.8, 3.2), "cab_z": 0.5, "speed": 0.8, "w": 2},
+	{"name": "taxi", "size": Vector3(1.8, 0.6, 4.0), "cab": Vector3(1.4, 0.5, 1.9), "cab_z": 0.2, "speed": 1.1, "w": 1},
+]
+
+func _dress_traffic_car(body: CharacterBody3D) -> Dictionary:
+	var pool: Array = []
+	for k in CAR_KINDS:
+		for i in int(k["w"]):
+			pool.append(k)
+	var kind: Dictionary = pool[lrng.randi() % pool.size()]
+	var sz: Vector3 = kind["size"]
+	var hull := BoxShape3D.new()
+	hull.size = Vector3(sz.x, 1.0 + sz.y * 0.3, sz.z)
+	_set_shape(body, hull)
+	var tint := Color("#ffd23a") if kind["name"] == "taxi" else Color.from_hsv(lrng.randf(), 0.55, 0.85)
+	var paint := _box(body, Vector3(0, 0.1, 0), sz, tint)
+	var pm := StandardMaterial3D.new()
+	pm.albedo_color = tint
+	pm.metallic = 0.55
+	pm.roughness = 0.3
+	paint.material_override = pm
+	var cab: Vector3 = kind["cab"]
+	var glass := _box(body, Vector3(0, sz.y * 0.5 + cab.y * 0.5 - 0.05, float(kind["cab_z"])), cab, Color("#27384d"))
+	var gm := StandardMaterial3D.new()
+	gm.albedo_color = Color("#1a2a3d")
+	gm.metallic = 0.9
+	gm.roughness = 0.1
+	glass.material_override = gm
+	if kind["name"] == "taxi":
+		_box(body, Vector3(0, sz.y * 0.5 + cab.y + 0.12, float(kind["cab_z"])), Vector3(0.5, 0.18, 0.25), Color("#fff6c0"), false, 1.4)
+	if kind["name"] == "deportivo":
+		_box(body, Vector3(0, sz.y * 0.5 + cab.y + 0.15, sz.z * 0.5 - 0.3), Vector3(1.7, 0.06, 0.4), tint.darkened(0.35))
+	for sx: float in [-1.0, 1.0]:
+		_box(body, Vector3(sx * sz.x * 0.35, 0.1, -sz.z * 0.5 - 0.02), Vector3(0.4, 0.14, 0.06), Color("#fff0ba"), false, 1.2)
+		_box(body, Vector3(sx * sz.x * 0.35, 0.1, sz.z * 0.5 + 0.02), Vector3(0.4, 0.12, 0.06), Color("#ff243c"), false, 0.9)
+		for z: float in [-sz.z * 0.33, sz.z * 0.33]:
+			var w := _cylinder(body, Vector3(sx * (sz.x * 0.5 - 0.05), -0.2, z), 0.34, 0.3, Color("#16171d"))
+			w.rotation.z = PI * 0.5
+	return kind
 
 func _spawn_truck() -> void:
 	var body := CharacterBody3D.new()

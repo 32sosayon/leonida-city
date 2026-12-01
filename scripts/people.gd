@@ -181,12 +181,19 @@ static func set_hair_len(parts: Dictionary, len01: float) -> void:
 	for c in hair.get_children():
 		c.free()
 	var mi := MeshInstance3D.new()
-	mi.mesh = _hair_mesh(spec, float(stage) / float(STAGES))
+	# cache: misma combinacion estilo/color/etapa/semilla(0..7) = misma malla compartida (evita picos al generar peatones)
+	var ckey := "%s|%s|%d|%d|%d" % [spec["style"], (spec["hair_col"] as Color).to_html(false), stage, int(spec["beard"]), int(spec["seed"]) & 7]
+	if not _hair_cache.has(ckey):
+		var sp2: Dictionary = spec.duplicate()
+		sp2["seed"] = int(spec["seed"]) & 7
+		_hair_cache[ckey] = _hair_mesh(sp2, float(stage) / float(STAGES))
+	mi.mesh = _hair_cache[ckey]
 	mi.material_override = _hair_material()
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	hair.add_child(mi)
 
 static var _hair_mat: StandardMaterial3D
+static var _hair_cache: Dictionary = {}
 
 static func _hair_material() -> StandardMaterial3D:
 	if _hair_mat == null:
