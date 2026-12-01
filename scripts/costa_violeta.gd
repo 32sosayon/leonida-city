@@ -70,10 +70,11 @@ var coins_got := 0
 var selftest := false
 var st_frame := 0
 var life: Life
-var leg_l: Node3D
-var leg_r: Node3D
-var arm_l: Node3D
-var arm_r: Node3D
+var body_parts: Dictionary = {}
+var hair_len := 0.3
+var selfie := false
+var hair_acc := 0.0
+var peds: Array[Dictionary] = []
 var walk_t := 0.0
 var n_concrete: NoiseTexture2D
 var autodrive := false
@@ -131,6 +132,7 @@ func _ready() -> void:
 	_build_props()
 	_build_actors()
 	_build_avatar_parts()
+	_build_peds()
 	_build_hud()
 	_build_vehicle_fx()
 	_build_rival()
@@ -148,6 +150,7 @@ func _ready() -> void:
 	perf.setup(get_viewport(), day_cycle.sun, day_cycle.env)
 	perf.on_quality = _on_quality
 	_load_game()
+	People.set_hair_len(body_parts, hair_len)
 	if touch:
 		tc = TouchControls.new()
 		add_child(tc)
@@ -164,6 +167,7 @@ func _ready() -> void:
 	if selftest and _cli().has("--arena"):
 		level = 3
 	_reset()
+	selfie = _cli().has("--selfie")
 	if _cli().has("--drive"):
 		driving = true
 		player.hide()
@@ -340,48 +344,59 @@ func _ring_cap() -> Mesh:
 	return s
 
 func _build_avatar_parts() -> void:
-	for c in avatar.get_children():
-		c.queue_free()
-	var shirt := Color("#56cbbf")
-	var skin := Color("#b67e65")
-	_box(avatar, Vector3(0, 0.22, 0), Vector3(0.58, 0.66, 0.3), shirt)
-	_box(avatar, Vector3(0, 0.55, 0), Vector3(0.62, 0.1, 0.34), shirt.darkened(0.25))
-	_box(avatar, Vector3(0, -0.12, 0), Vector3(0.6, 0.08, 0.32), Color("#2b2d3a"))
-	for side_k: float in [-1.0, 1.0]:
-		var leg := Node3D.new()
-		leg.position = Vector3(side_k * 0.15, -0.05, 0.0)
-		avatar.add_child(leg)
-		_box(leg, Vector3(0, -0.38, 0), Vector3(0.25, 0.72, 0.27), Color("#26293d"))
-		_box(leg, Vector3(0, -0.77, -0.04), Vector3(0.27, 0.12, 0.38), Color("#f0f0f0"))
-		var arm := Node3D.new()
-		arm.position = Vector3(side_k * 0.4, 0.5, 0.0)
-		avatar.add_child(arm)
-		_box(arm, Vector3(0, -0.27, 0), Vector3(0.17, 0.58, 0.19), shirt.darkened(0.15))
-		_box(arm, Vector3(0, -0.6, 0), Vector3(0.15, 0.14, 0.17), skin)
-		if side_k < 0.0:
-			leg_l = leg
-			arm_l = arm
-		else:
-			leg_r = leg
-			arm_r = arm
-	var head := SphereMesh.new()
-	head.radius = 0.22
-	head.height = 0.44
-	_mesh(avatar, head, Vector3(0, 0.78, 0), skin)
-	_box(avatar, Vector3(0, 0.95, 0.02), Vector3(0.44, 0.14, 0.44), Color("#1b1b2e"))
-	_box(avatar, Vector3(0, 0.78, -0.2), Vector3(0.3, 0.05, 0.05), Color("#0a0a14"))
+	var spec := {"skin": Color(People.SKINS[2]), "hair_col": Color(People.HAIRS[1]), "style": "corto", "hair_len": hair_len,
+		"shirt": Color("#56cbbf"), "pants": Color("#26293d"), "beard": false, "seed": 7}
+	body_parts = People.build(avatar, spec)
 
 func _animate_avatar(dt: float, hspeed: float) -> void:
-	if leg_l == null:
+	if body_parts.is_empty():
 		return
 	walk_t += hspeed * dt * 1.6
 	var amp := clampf(hspeed / 4.3, 0.0, 1.6) * 0.75
-	var sw := sin(walk_t * 3.2) * amp
-	leg_l.rotation.x = sw
-	leg_r.rotation.x = -sw
-	arm_l.rotation.x = -sw
-	arm_r.rotation.x = sw
+	People.animate(body_parts, walk_t, amp)
 	avatar.position.y = absf(sin(walk_t * 3.2)) * 0.05 * minf(1.0, amp)
+	hair_acc += dt
+	if hair_acc >= 1.0:
+		hair_len = minf(1.0, hair_len + hair_acc / 240.0)
+		hair_acc = 0.0
+		People.set_hair_len(body_parts, hair_len)
+	if Input.is_key_pressed(KEY_H) and hair_len > 0.1:
+		hair_len = 0.05
+		People.set_hair_len(body_parts, hair_len)
+		_say("Corte de pelo! (crece con el tiempo)", Color("#ffffff"), 1.8)
+
+func _build_peds() -> void:
+	var prng := RandomNumberGenerator.new()
+	prng.seed = 4242
+	for i in 12:
+		var node := Node3D.new()
+		var holder := Node3D.new()
+		node.add_child(holder)
+		var spec := People.random_spec(prng)
+		var parts := People.build(holder, spec)
+		var x := prng.randf_range(10.5, 12.5)
+		node.position = Vector3(x, 1.0, prng.randf_range(-58.0, 58.0))
+		add_child(node)
+		peds.append({"node": node, "holder": holder, "parts": parts, "dir": 1.0 if prng.randf() < 0.5 else -1.0,
+			"speed": prng.randf_range(1.1, 2.1), "t": prng.randf() * 10.0, "grow": prng.randf_range(0.0, 1.0)})
+
+func _update_peds(dt: float) -> void:
+	var n_show := 4 if max_traffic <= 3 else (8 if max_traffic <= 6 else peds.size())
+	for i in peds.size():
+		var d: Dictionary = peds[i]
+		var node: Node3D = d["node"]
+		node.visible = i < n_show
+		if not node.visible:
+			continue
+		var z := node.position.z + float(d["dir"]) * float(d["speed"]) * dt
+		if absf(z) > 60.0:
+			d["dir"] = -float(d["dir"])
+			z = clampf(z, -60.0, 60.0)
+		node.position.z = z
+		node.position.y = 0.95
+		(d["holder"] as Node3D).rotation.y = 0.0 if float(d["dir"]) < 0.0 else PI
+		d["t"] = float(d["t"]) + float(d["speed"]) * dt * 1.6
+		People.animate(d["parts"], float(d["t"]), 0.6)
 
 func _mesh(parent: Node3D, geometry: Mesh, at: Vector3, tint: Color, glow := 0.0) -> MeshInstance3D:
 	var instance := MeshInstance3D.new()
@@ -522,14 +537,6 @@ func _build_actors() -> void:
 	player_shape = _set_shape(player, capsule)
 	avatar = Node3D.new()
 	player.add_child(avatar)
-	_box(avatar, Vector3(0, 0.19, 0), Vector3(0.58, 0.62, 0.3), Color("#56cbbf"))
-	for side_k: float in [-1.0, 1.0]:
-		_box(avatar, Vector3(side_k * 0.14, -0.42, 0.02), Vector3(0.24, 0.78, 0.26), Color("#26293d"))
-		_box(avatar, Vector3(side_k * 0.4, 0.1, 0), Vector3(0.17, 0.62, 0.19), Color("#347f81"))
-	var head := SphereMesh.new()
-	head.radius = 0.22
-	head.height = 0.44
-	_mesh(avatar, head, Vector3(0, 0.66, 0), Color("#b67e65"))
 	add_child(car)
 	car.collision_layer = 4
 	car.collision_mask = 1 | 2 | 8
@@ -690,13 +697,14 @@ func _load_game() -> void:
 		level = maxi(1, int(data.get("level", 1)))
 		best_level = maxi(level, int(data.get("best_level", level)))
 		armor = int(data.get("armor", 0))
+		hair_len = clampf(float(data.get("hair", 0.3)), 0.0, 1.0)
 		if data.has("life") and life != null:
 			life.from_dict(data["life"])
 
 func _save_game() -> void:
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f != null:
-		f.store_string(JSON.stringify({"cash": cash, "level": level, "best_level": best_level, "armor": armor, "life": life.to_dict()}))
+		f.store_string(JSON.stringify({"cash": cash, "level": level, "best_level": best_level, "armor": armor, "hair": hair_len, "life": life.to_dict()}))
 
 func add_cash(n: int, raw := false) -> void:
 	var m := 1.0
@@ -1114,8 +1122,8 @@ func _physics_process(dt: float) -> void:
 	_update_activity(dt)
 	var follow_k := 5.0 if perf.cine else 12.0
 	pivot.position = pivot.position.lerp(subject.position + Vector3.UP * (1.16 if driving else 0.57), 1.0 - exp(-follow_k * dt))
-	pivot.rotation = Vector3(pitch, heading, 0)
-	arm.spring_length = lerpf(arm.spring_length, 6.3 if driving else 3.6, 1.0 - exp(-9.0 * dt))
+	pivot.rotation = Vector3(pitch, heading + (PI if selfie else 0.0), 0)
+	arm.spring_length = lerpf(arm.spring_length, 6.3 if driving else (1.9 if selfie else 3.6), 1.0 - exp(-9.0 * dt))
 	var fov_goal := 60.0 if perf.cine else 71.0
 	if driving:
 		fov_goal += absf(speed) * 0.45 + (14.0 if boosting else 0.0)
@@ -1196,6 +1204,7 @@ func _walk(input: Vector2, dt: float) -> void:
 		avatar.rotation.y = lerp_angle(avatar.rotation.y, atan2(-dir.x, -dir.z), 1.0 - exp(-14.0 * dt))
 	player.move_and_slide()
 	_animate_avatar(dt, Vector2(player.velocity.x, player.velocity.z).length())
+	_update_peds(dt)
 
 func _paint(mi: MeshInstance3D, col: Color, metal := 0.55, rough := 0.28) -> void:
 	var m := StandardMaterial3D.new()
