@@ -20,7 +20,7 @@ const RANKS := ["Novato", "Repartidor", "Piloto", "Corredor", "Leyenda de Costa"
 
 var palette: Dictionary = {}
 var player := CharacterBody3D.new()
-var car := CharacterBody3D.new()
+var car := VehicleBody3D.new()
 var player_shape: CollisionShape3D
 var camera := Camera3D.new()
 var pivot := Node3D.new()
@@ -70,6 +70,31 @@ var coins_got := 0
 var selftest := false
 var st_frame := 0
 var life: Life
+var leg_l: Node3D
+var leg_r: Node3D
+var arm_l: Node3D
+var arm_r: Node3D
+var walk_t := 0.0
+var n_concrete: NoiseTexture2D
+var autodrive := false
+var max_traffic := 10
+var fps_label := Label.new()
+var fps_t := 0.0
+var tt_done := false
+var rear_wheels: Array[VehicleWheel3D] = []
+var car_hp := 100.0
+var flip_t := 0.0
+var last_vel := Vector3.ZERO
+var vmax_recent := 0.0
+var pt_phase := -1
+var pt_tick := 0
+var pt_data: Dictionary = {}
+const FRONT_GRIP := 4.6
+const REAR_GRIP := 3.7
+const HAND_GRIP := 1.5
+const ENGINE_F := 6600.0
+const BRAKE_F := 34.0
+const HAND_BRAKE := 14.0
 var perf: PerfGovernor
 var car_vis: Node3D
 var smoke: CPUParticles3D
@@ -94,14 +119,18 @@ var quest_hint := Label.new()
 func _ready() -> void:
 	rng.seed = 81263
 	lrng.randomize()
-	touch = DisplayServer.is_touchscreen_available() or OS.has_feature("mobile") or OS.get_cmdline_user_args().has("--touch")
-	selftest = OS.get_cmdline_user_args().has("--selftest")
+	touch = DisplayServer.is_touchscreen_available() or OS.has_feature("mobile") or _cli().has("--touch")
+	selftest = _cli().has("--selftest") or _cli().has("--physics")
+	if _cli().has("--physics"):
+		pt_phase = 0
 	for i in LOOP.size():
 		loop_len += (LOOP[i] as Vector3).distance_to(LOOP[(i + 1) % LOOP.size()])
 	_register_actions()
 	_light_world()
 	_build_district()
+	_build_props()
 	_build_actors()
+	_build_avatar_parts()
 	_build_hud()
 	_build_vehicle_fx()
 	_build_rival()
@@ -116,7 +145,7 @@ func _ready() -> void:
 	look.setup(day_cycle, pivot)
 	perf = PerfGovernor.new()
 	add_child(perf)
-	perf.setup(get_viewport(), day_cycle.sun)
+	perf.setup(get_viewport(), day_cycle.sun, day_cycle.env)
 	perf.on_quality = _on_quality
 	_load_game()
 	if touch:
@@ -125,15 +154,30 @@ func _ready() -> void:
 		tc.look.connect(_on_look)
 	else:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-	if selftest and OS.get_cmdline_user_args().has("--arena"):
+	for a in _cli():
+		if a.begins_with("--hora="):
+			day_cycle.hour = float(a.substr(7))
+			day_cycle.rate = 0.0
+			day_cycle.advance(0.0)
+	if _cli().has("--cine"):
+		perf.set_cine(true)
+	if selftest and _cli().has("--arena"):
 		level = 3
 	_reset()
+	if _cli().has("--drive"):
+		driving = true
+		player.hide()
+		player.collision_layer = 0
+		player.collision_mask = 0
+		heading = _car_yaw()
+		autodrive = true
+		_start_activity()
 
 func _register_actions() -> void:
 	var bindings := {
 		"coast_forward": KEY_W, "coast_back": KEY_S, "coast_left": KEY_A,
 		"coast_right": KEY_D, "coast_brake": KEY_SPACE, "coast_sprint": KEY_SHIFT,
-		"coast_use": KEY_F, "coast_reset": KEY_R, "coast_nitro": KEY_E, "coast_act": KEY_Q, "coast_cine": KEY_C
+		"coast_use": KEY_F, "coast_reset": KEY_R, "coast_nitro": KEY_E, "coast_act": KEY_Q, "coast_cine": KEY_C, "coast_quality": KEY_G
 	}
 	for action: String in bindings:
 		if not InputMap.has_action(action):
@@ -159,12 +203,185 @@ func _material(tint: Color, emission: float) -> StandardMaterial3D:
 		var material := StandardMaterial3D.new()
 		material.albedo_color = tint
 		material.roughness = 0.82
+		if emission <= 0.0:
+			if n_concrete == null:
+				n_concrete = _noise_tex(0.2, 2.5)
+			material.normal_enabled = true
+			material.normal_texture = n_concrete
+			material.normal_scale = 0.3
+			_triplanar(material, 0.4)
 		if emission > 0.0:
 			material.emission_enabled = true
 			material.emission = tint
 			material.emission_energy_multiplier = emission
 		palette[key] = material
 	return palette[key]
+
+func _noise_tex(freq: float, bump: float, normal := true) -> NoiseTexture2D:
+	var n := FastNoiseLite.new()
+	n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	n.frequency = freq
+	n.fractal_octaves = 3
+	var t := NoiseTexture2D.new()
+	t.noise = n
+	t.width = 256
+	t.height = 256
+	t.seamless = true
+	t.as_normal_map = normal
+	t.bump_strength = bump
+	return t
+
+func _triplanar(m: StandardMaterial3D, scale: float) -> void:
+	m.uv1_triplanar = true
+	m.uv1_world_triplanar = true
+	m.uv1_scale = Vector3(scale, scale, scale)
+
+func _asphalt_mat() -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color("#3a3d52")
+	m.roughness = 0.34
+	m.metallic = 0.12
+	m.metallic_specular = 0.8
+	m.normal_enabled = true
+	m.normal_texture = _noise_tex(0.25, 3.0)
+	m.normal_scale = 0.35
+	_triplanar(m, 0.5)
+	return m
+
+func _sand_mat() -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color("#e6c6a0")
+	m.roughness = 0.96
+	m.normal_enabled = true
+	m.normal_texture = _noise_tex(0.3, 3.0)
+	m.normal_scale = 0.4
+	_triplanar(m, 0.5)
+	return m
+
+func _parked_car(pos: Vector3, yaw: float, tint: Color) -> void:
+	var body := StaticBody3D.new()
+	body.position = pos
+	body.rotation.y = yaw
+	add_child(body)
+	var cs := CollisionShape3D.new()
+	var bs := BoxShape3D.new()
+	bs.size = Vector3(1.8, 1.2, 4.0)
+	cs.shape = bs
+	cs.position = Vector3(0, 0.6, 0)
+	body.add_child(cs)
+	var paint := _box(body, Vector3(0, 0.5, 0), Vector3(1.8, 0.55, 4.0), tint)
+	var pm := StandardMaterial3D.new()
+	pm.albedo_color = tint
+	pm.metallic = 0.6
+	pm.roughness = 0.3
+	paint.material_override = pm
+	var gl := _box(body, Vector3(0, 1.0, 0.2), Vector3(1.45, 0.5, 1.9), Color("#14202e"))
+	var gm := StandardMaterial3D.new()
+	gm.albedo_color = Color("#14202e")
+	gm.metallic = 0.9
+	gm.roughness = 0.1
+	gl.material_override = gm
+	_box(body, Vector3(0, 1.3, 0.2), Vector3(1.4, 0.07, 1.5), tint)
+	for sx: float in [-1.0, 1.0]:
+		for z: float in [-1.25, 1.3]:
+			var w := _cylinder(body, Vector3(sx * 0.82, 0.34, z), 0.24, 0.34, Color("#16171d"))
+			w.rotation.z = PI * 0.5
+		_box(body, Vector3(0.6 * sx, 0.55, -2.01), Vector3(0.45, 0.12, 0.05), Color("#fff0ba"), false, 0.6)
+		_box(body, Vector3(0.6 * sx, 0.55, 2.01), Vector3(0.45, 0.1, 0.05), Color("#ff243c"), false, 0.9)
+
+func _build_props() -> void:
+	var tints := [Color("#4fd0ff"), Color("#ffd23a"), Color("#9a7bff"), Color("#f0f0f0"), Color("#ff7a5a"), Color("#43d69a")]
+	var i := 0
+	for z in range(-62, 60, 17):
+		_parked_car(Vector3(-9.3, 0, float(z) + rng.randf_range(-2.0, 2.0)), 0.0 if i % 2 == 0 else PI, tints[i % tints.size()])
+		i += 1
+	for x in range(-84, -14, 22):
+		_parked_car(Vector3(float(x), 0, -66.5), PI * 0.5, tints[(i + 2) % tints.size()])
+		_parked_car(Vector3(float(x) + 7.0, 0, 59.5), -PI * 0.5, tints[(i + 4) % tints.size()])
+		i += 1
+	for z in range(-60, 62, 15):
+		var bz := float(z)
+		_box(self, Vector3(22.5, 0.45, bz), Vector3(0.6, 0.12, 2.0), Color("#7a5a48"))
+		_box(self, Vector3(22.85, 0.85, bz), Vector3(0.12, 0.7, 2.0), Color("#7a5a48"))
+		_box(self, Vector3(22.5, 0.22, bz - 0.8), Vector3(0.5, 0.45, 0.12), Color("#2b2d3a"))
+		_box(self, Vector3(22.5, 0.22, bz + 0.8), Vector3(0.5, 0.45, 0.12), Color("#2b2d3a"))
+	for z in range(-70, 70, 6):
+		var bol := _cylinder(self, Vector3(7.9, 0.4, float(z)), 0.8, 0.09, Color("#d8d8e8"))
+		_mesh(self, _ring_cap(), Vector3(7.9, 0.82, float(z)), Color("#ff58b6"), 1.6)
+	var boards := [["NEON & CO", Color("#ff58b6")], ["COSTA FM 108", Color("#47e7ed")], ["PALM BAR", Color("#ffd23a")]]
+	for j in boards.size():
+		var bz2 := -50.0 + j * 52.0
+		_box(self, Vector3(25.5, 2.6, bz2), Vector3(0.3, 5.2, 0.3), Color("#2b2d3a"))
+		_box(self, Vector3(25.2, 6.2, bz2), Vector3(0.4, 3.0, 8.0), Color("#12121c"))
+		_box(self, Vector3(25.0, 6.2, bz2), Vector3(0.12, 2.5, 7.4), boards[j][1], false, 1.1)
+		var lb := Label3D.new()
+		lb.text = boards[j][0]
+		lb.position = Vector3(24.8, 6.2, bz2)
+		lb.rotation.y = -PI * 0.5
+		lb.pixel_size = 0.03
+		lb.font_size = 64
+		lb.outline_size = 10
+		lb.modulate = Color("#ffffff")
+		add_child(lb)
+	var aw := [Color("#ff58b6"), Color("#f8f0e0")]
+	for row in range(6):
+		var z0 := -54.0 + row * 21.0
+		for k in range(8):
+			_box(self, Vector3(-10.4, 3.1 - k * 0.0, z0 - 5.6 + k * 1.6), Vector3(1.6, 0.1, 1.5), aw[k % 2])
+		_cylinder(self, Vector3(-9.0, 0.45, z0 + 7.6), 0.9, 0.35, Color("#43d69a"))
+		_cylinder(self, Vector3(-9.0, 0.35, z0 + 6.2), 0.7, 0.14, Color("#c0392b"))
+
+func _ring_cap() -> Mesh:
+	var s := SphereMesh.new()
+	s.radius = 0.1
+	s.height = 0.2
+	s.radial_segments = 8
+	s.rings = 4
+	return s
+
+func _build_avatar_parts() -> void:
+	for c in avatar.get_children():
+		c.queue_free()
+	var shirt := Color("#56cbbf")
+	var skin := Color("#b67e65")
+	_box(avatar, Vector3(0, 0.22, 0), Vector3(0.58, 0.66, 0.3), shirt)
+	_box(avatar, Vector3(0, 0.55, 0), Vector3(0.62, 0.1, 0.34), shirt.darkened(0.25))
+	_box(avatar, Vector3(0, -0.12, 0), Vector3(0.6, 0.08, 0.32), Color("#2b2d3a"))
+	for side_k: float in [-1.0, 1.0]:
+		var leg := Node3D.new()
+		leg.position = Vector3(side_k * 0.15, -0.05, 0.0)
+		avatar.add_child(leg)
+		_box(leg, Vector3(0, -0.38, 0), Vector3(0.25, 0.72, 0.27), Color("#26293d"))
+		_box(leg, Vector3(0, -0.77, -0.04), Vector3(0.27, 0.12, 0.38), Color("#f0f0f0"))
+		var arm := Node3D.new()
+		arm.position = Vector3(side_k * 0.4, 0.5, 0.0)
+		avatar.add_child(arm)
+		_box(arm, Vector3(0, -0.27, 0), Vector3(0.17, 0.58, 0.19), shirt.darkened(0.15))
+		_box(arm, Vector3(0, -0.6, 0), Vector3(0.15, 0.14, 0.17), skin)
+		if side_k < 0.0:
+			leg_l = leg
+			arm_l = arm
+		else:
+			leg_r = leg
+			arm_r = arm
+	var head := SphereMesh.new()
+	head.radius = 0.22
+	head.height = 0.44
+	_mesh(avatar, head, Vector3(0, 0.78, 0), skin)
+	_box(avatar, Vector3(0, 0.95, 0.02), Vector3(0.44, 0.14, 0.44), Color("#1b1b2e"))
+	_box(avatar, Vector3(0, 0.78, -0.2), Vector3(0.3, 0.05, 0.05), Color("#0a0a14"))
+
+func _animate_avatar(dt: float, hspeed: float) -> void:
+	if leg_l == null:
+		return
+	walk_t += hspeed * dt * 1.6
+	var amp := clampf(hspeed / 4.3, 0.0, 1.6) * 0.75
+	var sw := sin(walk_t * 3.2) * amp
+	leg_l.rotation.x = sw
+	leg_r.rotation.x = -sw
+	arm_l.rotation.x = -sw
+	arm_r.rotation.x = sw
+	avatar.position.y = absf(sin(walk_t * 3.2)) * 0.05 * minf(1.0, amp)
 
 func _mesh(parent: Node3D, geometry: Mesh, at: Vector3, tint: Color, glow := 0.0) -> MeshInstance3D:
 	var instance := MeshInstance3D.new()
@@ -203,8 +420,8 @@ func _cylinder(parent: Node3D, at: Vector3, height: float, radius: float, tint: 
 func _build_district() -> void:
 	var asphalt := Color("#292c3b")
 	var paving := Color("#bda9ac")
-	_box(self, Vector3(-44, -0.51, -3), Vector3(136, 1, 162), asphalt, true)
-	_box(self, Vector3(19, -0.18, -3), Vector3(24, 0.35, 162), Color("#dec19d"), true)
+	_box(self, Vector3(-44, -0.51, -3), Vector3(136, 1, 162), asphalt, true).material_override = _asphalt_mat()
+	_box(self, Vector3(19, -0.18, -3), Vector3(24, 0.35, 162), Color("#dec19d"), true).material_override = _sand_mat()
 	var ocean := _box(self, Vector3(90, -0.48, 0), Vector3(150, 0.12, 300), Color("#28788d"))
 	var water := ShaderMaterial.new()
 	var wave := Shader.new()
@@ -316,21 +533,7 @@ func _build_actors() -> void:
 	add_child(car)
 	car.collision_layer = 4
 	car.collision_mask = 1 | 2 | 8
-	var hull := BoxShape3D.new()
-	hull.size = Vector3(1.86, 0.9, 4.14)
-	_set_shape(car, hull)
-	var pink := Color("#ce466f")
-	_box(car, Vector3.ZERO, Vector3(1.87, 0.55, 4.13), pink)
-	_box(car, Vector3(0, 0.15, -1.22), Vector3(1.77, 0.21, 1.54), pink.lightened(0.16))
-	_box(car, Vector3(0, 0.39, 0.16), Vector3(1.47, 0.55, 1.91), Color("#27384d"))
-	_box(car, Vector3(0, 0.7, 0.18), Vector3(1.48, 0.1, 1.42), pink)
-	for side_k: float in [-1.0, 1.0]:
-		_box(car, Vector3(0.62 * side_k, 0.07, -2.075), Vector3(0.45, 0.14, 0.08), Color("#fff0ba"), false, 1.4)
-		_box(car, Vector3(0.65 * side_k, 0.04, 2.075), Vector3(0.36, 0.12, 0.08), Color("#ff243c"), false, 1.7)
-		for z: float in [-1.27, 1.31]:
-			var wheel := _cylinder(car, Vector3(side_k * 0.86, -0.34, z), 0.25, 0.34, Color("#20212a"))
-			wheel.rotation.z = PI * 0.5
-			wheels.append(wheel)
+	_build_car_body()
 	add_child(pivot)
 	pivot.add_child(arm)
 	arm.collision_mask = 1
@@ -349,13 +552,13 @@ func _build_actors() -> void:
 
 
 func _on_quality(lvl: int) -> void:
+	max_traffic = [3, 6, 10][lvl]
 	if look != null and look.flies != null:
 		look.flies.amount = [18, 40, 70][lvl]
-	if day_cycle != null:
-		day_cycle.env.glow_enabled = lvl >= 1
 
 func _build_vehicle_fx() -> void:
 	car_vis = Node3D.new()
+	car_vis.rotation.y = PI
 	car.add_child(car_vis)
 	for c in car.get_children():
 		if c is MeshInstance3D:
@@ -383,7 +586,7 @@ func _build_vehicle_fx() -> void:
 	mt.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	sm.material = mt
 	smoke.mesh = sm
-	smoke.position = Vector3(0, 0.1, 2.0)
+	smoke.position = Vector3(0, 0.1, -2.0)
 	car.add_child(smoke)
 
 func _fs(n: int) -> int:
@@ -451,6 +654,15 @@ func _build_hud() -> void:
 	nitro_bar.add_theme_stylebox_override("fill", fill)
 	nitro_bar.add_theme_stylebox_override("background", back)
 	layer.add_child(nitro_bar)
+	fps_label.anchor_left = 0.5
+	fps_label.anchor_right = 0.5
+	fps_label.offset_left = -160.0
+	fps_label.offset_right = 160.0
+	fps_label.offset_top = 4.0
+	fps_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	fps_label.add_theme_font_size_override("font_size", _fs(12))
+	fps_label.modulate = Color(1, 1, 1, 0.55)
+	layer.add_child(fps_label)
 
 func _build_rival() -> void:
 	rival = Node3D.new()
@@ -610,7 +822,7 @@ func _spawn_traffic() -> void:
 		if is_instance_valid(t["node"]):
 			(t["node"] as Node).queue_free()
 	traffic.clear()
-	var n := mini(2 + level, 10)
+	var n := mini(2 + level, max_traffic)
 	for i in n:
 		var body := CharacterBody3D.new()
 		body.collision_layer = 8
@@ -675,7 +887,7 @@ func _spawn_hunters(n: int, police: bool) -> void:
 		_box(body, Vector3(0, 0.5, 0.2), Vector3(1.4, 0.5, 1.9), Color("#1b1b2e"))
 		_box(body, Vector3(-0.4, 0.8, 0.2), Vector3(0.5, 0.2, 0.4), Color("#ff2040"), false, 2.0)
 		_box(body, Vector3(0.4, 0.8, 0.2), Vector3(0.5, 0.2, 0.4), Color("#2060ff"), false, 2.0)
-		var subject := car if driving else player
+		var subject: Node3D = car if driving else player
 		var xf := _loop_at(lrng.randf() * loop_len, 0.0)
 		for tries in 12:
 			if xf.origin.distance_to(subject.position) > 40.0:
@@ -697,7 +909,7 @@ func _update_hunters(dt: float) -> void:
 			police_n += 1
 	if wanted > 0 and police_n < mini(wanted + 1, 5):
 		_spawn_hunters(1, true)
-	var subject := car if driving else player
+	var subject: Node3D = car if driving else player
 	for h in hunters.duplicate():
 		var node := h["node"] as CharacterBody3D
 		if wanted == 0 and h["police"]:
@@ -780,11 +992,8 @@ func _reset() -> void:
 	player.show()
 	player.collision_layer = 2
 	player.collision_mask = 1 | 4
-	car.position = CAR_START
-	car.rotation = Vector3.ZERO
-	car.velocity = Vector3.ZERO
+	_place_car(CAR_START, 0.0)
 	heading = 0.0
-	speed = 0.0
 	_setup_level()
 	pivot.position = START + Vector3.UP * 0.55
 	call_deferred("_reset_interp")
@@ -803,8 +1012,7 @@ func enter_city() -> void:
 	city.enter()
 	var o := InfiniteCity.ORIGIN
 	player.position = o + Vector3(3, 0.6, 3)
-	car.position = o + Vector3(0, 0.67, 8)
-	car.rotation = Vector3.ZERO
+	_place_car(o + Vector3(0, 0.67, 8), 0.0)
 	pivot.position = player.position
 	beacon.hide()
 	_say("CIUDAD INFINITA  (escribe 'costa' o usa la plaza para volver)", Color("#5afbe6"), 4.0)
@@ -819,9 +1027,7 @@ func leave_city() -> void:
 func _respawn(penalty := true) -> void:
 	call_deferred("_reset_interp")
 	if in_city:
-		car.position = city.safe_pos
-		car.velocity = Vector3.ZERO
-		speed = 0.0
+		_place_car(city.safe_pos, _car_yaw())
 		if not driving:
 			player.position = city.safe_pos + Vector3(2.0, 0.5, 0)
 			player.velocity = Vector3.ZERO
@@ -833,11 +1039,8 @@ func _respawn(penalty := true) -> void:
 	if dir.length() < 0.1:
 		dir = Vector3(0, 0, -1)
 	dir = dir.normalized()
-	car.position = Vector3(prev.x, 0.67, prev.z)
-	car.rotation = Vector3(0, atan2(-dir.x, -dir.z), 0)
-	car.velocity = Vector3.ZERO
-	speed = 0.0
-	heading = car.rotation.y
+	_place_car(Vector3(prev.x, 0.67, prev.z), atan2(-dir.x, -dir.z))
+	heading = _car_yaw()
 	if not driving:
 		player.position = car.position + car.basis.x * 2.4 + Vector3.UP * 0.4
 		player.velocity = Vector3.ZERO
@@ -863,8 +1066,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		_on_look(event.relative * (0.0027 / 0.0055))
 
 func _physics_process(dt: float) -> void:
-	if selftest:
+	if selftest and pt_phase < 0:
 		_selftest_step()
+	if pt_phase >= 0:
+		_phys_test()
+	if "--touchtest" in _cli() and not tt_done and tc != null:
+		tt_done = true
+		_touch_test()
 	if life.menu_open:
 		_update_hud(dt)
 		return
@@ -881,14 +1089,20 @@ func _physics_process(dt: float) -> void:
 		was_driving = driving
 		if touch:
 			Input.vibrate_handheld(40)
-	var input := Input.get_vector("coast_left", "coast_right", "coast_forward", "coast_back")
+	if Input.is_action_just_pressed("coast_quality"):
+		_say("Calidad: " + perf.cycle_quality(), Color("#ffffff"), 1.2)
+	_update_context()
+	var input := _get_input()
 	if driving:
 		_drive(input, dt)
 	else:
 		boosting = false
+		car.engine_force = 0.0
+		car.brake = 8.0
+		car.steering = 0.0
 		nitro = minf(1.0, nitro + _nitro_regen() * dt)
 		_walk(input, dt)
-	var subject := car if driving else player
+	var subject: Node3D = car if driving else player
 	if subject.position.y < -8.0:
 		_respawn(false)
 	_update_world(dt, subject)
@@ -898,17 +1112,44 @@ func _physics_process(dt: float) -> void:
 	if in_city:
 		city.update(dt, subject)
 	_update_activity(dt)
-	pivot.position = pivot.position.lerp(subject.position + Vector3.UP * (1.16 if driving else 0.57), 1.0 - exp(-12.0 * dt))
+	var follow_k := 5.0 if perf.cine else 12.0
+	pivot.position = pivot.position.lerp(subject.position + Vector3.UP * (1.16 if driving else 0.57), 1.0 - exp(-follow_k * dt))
 	pivot.rotation = Vector3(pitch, heading, 0)
 	arm.spring_length = lerpf(arm.spring_length, 6.3 if driving else 3.6, 1.0 - exp(-9.0 * dt))
-	var fov_goal := 71.0
+	var fov_goal := 60.0 if perf.cine else 71.0
 	if driving:
 		fov_goal += absf(speed) * 0.45 + (14.0 if boosting else 0.0)
 	camera.fov = lerpf(camera.fov, fov_goal, 1.0 - exp(-6.0 * dt))
+	perf.set_motion(absf(speed) / 40.0 if driving else 0.0)
+	fps_t -= dt
+	if fps_t <= 0.0:
+		fps_t = 0.5
+		fps_label.text = perf.status_text()
 	shake = maxf(0.0, shake - dt * 1.6)
 	camera.h_offset = rng.randf_range(-1.0, 1.0) * shake * 0.25
 	camera.v_offset = rng.randf_range(-1.0, 1.0) * shake * 0.25
 	_update_hud(dt)
+
+func _get_input() -> Vector2:
+	if autodrive and driving:
+		return Vector2(0.0, -0.75)
+	var kb := Input.get_vector("coast_left", "coast_right", "coast_forward", "coast_back")
+	if not touch or kb.length() > 0.01:
+		return kb
+	if driving:
+		return Vector2(TouchState.steer, -(TouchState.accel - TouchState.brake))
+	return TouchState.move
+
+func _update_context() -> void:
+	if driving:
+		TouchState.ctx = "BAJAR"
+		TouchState.ctx_use = true
+	elif player.position.distance_to(car.position) < 3.8:
+		TouchState.ctx = "SUBIR"
+		TouchState.ctx_use = true
+	else:
+		TouchState.ctx = life.ctx
+		TouchState.ctx_use = false
 
 func _toggle_vehicle() -> void:
 	if driving:
@@ -935,7 +1176,7 @@ func _toggle_vehicle() -> void:
 		player.hide()
 		player.collision_layer = 0
 		player.collision_mask = 0
-		heading = car.rotation.y
+		heading = _car_yaw()
 		if not activity_on and not in_city:
 			_start_activity()
 
@@ -954,8 +1195,96 @@ func _walk(input: Vector2, dt: float) -> void:
 	if dir.length_squared() > 0.01:
 		avatar.rotation.y = lerp_angle(avatar.rotation.y, atan2(-dir.x, -dir.z), 1.0 - exp(-14.0 * dt))
 	player.move_and_slide()
+	_animate_avatar(dt, Vector2(player.velocity.x, player.velocity.z).length())
+
+func _paint(mi: MeshInstance3D, col: Color, metal := 0.55, rough := 0.28) -> void:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = col
+	m.metallic = metal
+	m.roughness = rough
+	mi.material_override = m
+
+func _build_car_body() -> void:
+	car.mass = 1200.0
+	car.center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
+	car.center_of_mass = Vector3(0, -0.45, 0)
+	car.linear_damp = 0.06
+	car.angular_damp = 2.2
+	car.continuous_cd = true
+	var pink := Color("#d8346f")
+	var glass := Color("#14202e")
+	_paint(_box(car, Vector3(0, -0.02, 0), Vector3(1.86, 0.5, 4.1), pink), pink)
+	var hood := _box(car, Vector3(0, 0.27, -1.32), Vector3(1.76, 0.14, 1.45), pink.lightened(0.1))
+	hood.rotation.x = 0.07
+	_paint(hood, pink.lightened(0.1))
+	_paint(_box(car, Vector3(0, 0.5, 0.3), Vector3(1.5, 0.5, 1.95), glass), glass, 0.9, 0.08)
+	_paint(_box(car, Vector3(0, 0.78, 0.33), Vector3(1.4, 0.07, 1.55), pink), pink)
+	_paint(_box(car, Vector3(0, 0.6, 1.92), Vector3(1.7, 0.07, 0.5), pink.darkened(0.2)), pink.darkened(0.2))
+	for s: float in [-1.0, 1.0]:
+		_box(car, Vector3(0.7 * s, 0.4, 1.9), Vector3(0.08, 0.35, 0.1), Color("#20212a"))
+		_box(car, Vector3(0.96 * s, 0.42, -0.35), Vector3(0.14, 0.1, 0.22), pink.darkened(0.3))
+		_box(car, Vector3(0.6 * s, 0.06, -2.075), Vector3(0.5, 0.14, 0.08), Color("#fff0ba"), false, 1.6)
+		_box(car, Vector3(0.62 * s, 0.08, 2.075), Vector3(0.52, 0.1, 0.08), Color("#ff243c"), false, 2.0)
+		_box(car, Vector3(0.95 * s, -0.24, 0), Vector3(0.06, 0.16, 3.0), Color("#1c1d26"))
+	_box(car, Vector3(0, -0.2, -2.06), Vector3(1.7, 0.2, 0.14), Color("#1c1d26"))
+	_box(car, Vector3(0, -0.2, 2.06), Vector3(1.7, 0.2, 0.14), Color("#1c1d26"))
+	_box(car, Vector3(0, -0.3, 0), Vector3(1.5, 0.04, 3.4), Color("#3ee6ff"), false, 2.4)
+	var hull := BoxShape3D.new()
+	hull.size = Vector3(1.86, 0.62, 4.1)
+	_set_shape(car, hull).position = Vector3(0, 0.0, 0)
+	var cab := BoxShape3D.new()
+	cab.size = Vector3(1.5, 0.5, 1.9)
+	_set_shape(car, cab).position = Vector3(0, 0.5, -0.3)
+	for s: float in [-1.0, 1.0]:
+		for z: float in [1.27, -1.31]:
+			var w := VehicleWheel3D.new()
+			w.position = Vector3(0.86 * s, -0.15, z)
+			w.wheel_radius = 0.34
+			w.wheel_rest_length = 0.16
+			w.suspension_travel = 0.28
+			w.suspension_stiffness = 52.0
+			w.suspension_max_force = 14000.0
+			w.damping_compression = 0.85
+			w.damping_relaxation = 0.95
+			w.wheel_roll_influence = 0.12
+			var front := z > 0.0
+			w.use_as_steering = front
+			w.use_as_traction = not front
+			w.wheel_friction_slip = FRONT_GRIP if front else REAR_GRIP
+			if not front:
+				rear_wheels.append(w)
+			car.add_child(w)
+			var tire := _cylinder(w, Vector3.ZERO, 0.26, 0.34, Color("#16171d"))
+			tire.rotation.z = PI * 0.5
+			var rim := _cylinder(w, Vector3(0.0, 0.0, 0.0), 0.28, 0.2, Color("#c8ccd8"))
+			rim.rotation.z = PI * 0.5
+			rim.material_override = _material(Color("#c8ccd8"), 0.35)
+
+func _car_yaw() -> float:
+	var f := car.global_transform.basis.z
+	return atan2(-f.x, -f.z)
+
+func _place_car(pos: Vector3, yaw: float) -> void:
+	car.global_transform = Transform3D(Basis(Vector3.UP, yaw + PI), pos)
+	car.linear_velocity = Vector3.ZERO
+	car.angular_velocity = Vector3.ZERO
+	car.engine_force = 0.0
+	car.brake = 0.0
+	car.steering = 0.0
+	speed = 0.0
+	car_hp = 100.0
+	flip_t = 0.0
+	last_vel = Vector3.ZERO
+	vmax_recent = 0.0
+	car.reset_physics_interpolation()
 
 func _drive(input: Vector2, dt: float) -> void:
+	var tf := car.global_transform
+	var fwd := tf.basis.z
+	var right := tf.basis.x
+	var vel := car.linear_velocity
+	speed = vel.dot(fwd)
+	var lat := vel.dot(right)
 	var throttle := -input.y
 	var handbrake := Input.is_action_pressed("coast_brake")
 	boosting = Input.is_action_pressed("coast_nitro") and nitro > 0.02 and throttle > 0.1
@@ -963,37 +1292,53 @@ func _drive(input: Vector2, dt: float) -> void:
 		nitro = maxf(0.0, nitro - 0.4 * dt)
 	else:
 		nitro = minf(1.0, nitro + _nitro_regen() * dt)
-	var top := 30.0 * _speed_mult() * (1.55 if boosting else 1.0)
-	var goal := throttle * (top if throttle >= 0.0 else 8.0)
-	var acceleration := 10.0 if absf(throttle) > 0.01 else 3.3
-	if boosting:
-		acceleration = 22.0
-	if throttle * speed < -0.1:
-		acceleration = 21.0
-	speed = move_toward(speed, 0.0 if handbrake else goal, (23.0 if handbrake else acceleration) * dt)
-	var steer_rate := (0.45 if handbrake else 0.35) + 1.62 / (1.0 + absf(speed) * 0.047)
-	car.rotation.y = wrapf(car.rotation.y - input.x * steer_rate * clampf(speed / 4.0, -1.0, 1.0) * dt, -PI, PI)
-	var wanted := -car.basis.z * speed
-	var current := Vector3(car.velocity.x, 0, car.velocity.z)
-	var traction := 3.5 if handbrake else 11.0
-	current = current.lerp(wanted, 1.0 - exp(-traction * dt))
-	car.velocity = Vector3(current.x, car.velocity.y - 24.0 * dt, current.z)
-	car.move_and_slide()
-	if car.is_on_wall():
-		if absf(speed) > 14.0 and hit_cd <= 0.0:
-			shake = maxf(shake, 0.5)
-			hit_cd = 0.6
-		speed = move_toward(speed, 0.0, 35.0 * dt)
-	heading = lerp_angle(heading, car.rotation.y, 1.0 - exp(-4.2 * dt))
-	var lat := current.dot(car.basis.x)
-	var roll_t := -input.x * clampf(speed / 30.0, -1.0, 1.0) * 0.07
-	var pitch_t := clampf(-(speed - prev_speed) / maxf(dt, 0.001) * 0.002, -0.05, 0.05)
-	car_vis.rotation.z = lerpf(car_vis.rotation.z, roll_t, 1.0 - exp(-8.0 * dt))
-	car_vis.rotation.x = lerpf(car_vis.rotation.x, pitch_t, 1.0 - exp(-8.0 * dt))
-	prev_speed = speed
-	smoke.emitting = absf(speed) > 8.0 and (absf(lat) > 3.0 or handbrake)
-	for wheel in wheels:
-		wheel.rotate_object_local(Vector3.UP, speed * dt / 0.34)
+	var hp_f := 0.6 + 0.4 * car_hp / 100.0
+	var top := 34.0 * _speed_mult() * hp_f * (1.45 if boosting else 1.0)
+	var force := 0.0
+	var brake := 0.0
+	if throttle > 0.05:
+		if speed < -1.5:
+			brake = BRAKE_F * throttle
+		elif speed < top:
+			force = ENGINE_F * throttle * (1.0 - 0.55 * clampf(speed / top, 0.0, 1.0)) * (1.7 if boosting else 1.0)
+	elif throttle < -0.05:
+		if speed > 1.5:
+			brake = BRAKE_F * -throttle
+		elif speed > -9.0:
+			force = ENGINE_F * throttle * 0.5
+	else:
+		brake = 0.6
+	car.engine_force = force
+	car.brake = brake + (HAND_BRAKE if handbrake else 0.0)
+	var max_a := lerpf(0.6, 0.13, clampf(absf(speed) / 42.0, 0.0, 1.0))
+	var target := -input.x * max_a
+	car.steering = move_toward(car.steering, target, dt * (4.5 if absf(target) > absf(car.steering) else 9.0))
+	for w in rear_wheels:
+		w.wheel_friction_slip = HAND_GRIP if handbrake else REAR_GRIP
+	var assist := 0.25 if handbrake else 1.0
+	car.apply_central_force(-right * lat * car.mass * 1.6 * assist)
+	car.apply_central_force(Vector3.DOWN * speed * speed * 1.1)
+	if tf.basis.y.y < 0.3:
+		flip_t += dt
+		if flip_t > 1.8:
+			_place_car(car.global_position + Vector3(0, 1.2, 0), _car_yaw())
+			_say("Coche enderezado", Color("#b4e9e4"), 1.2)
+	else:
+		flip_t = 0.0
+	vmax_recent = maxf(vel.length(), vmax_recent - 60.0 * dt)
+	var dv := vmax_recent - vel.length()
+	if hit_cd <= 0.0 and dv > 7.0:
+		vmax_recent = vel.length()
+		car_hp = maxf(0.0, car_hp - (dv - 6.0) * 1.8)
+		shake = maxf(shake, clampf(dv / 18.0, 0.2, 1.0))
+		hit_cd = 0.45
+		if touch:
+			Input.vibrate_handheld(clampi(int(dv * 6.0), 30, 220))
+		if car_hp < 35.0:
+			_say("Coche muy danado", Color("#ff9a6b"), 1.0)
+	last_vel = vel
+	heading = lerp_angle(heading, atan2(-fwd.x, -fwd.z), 1.0 - exp(-4.2 * dt))
+	smoke.emitting = (absf(speed) > 8.0 and (absf(lat) > 3.0 or handbrake)) or car_hp < 40.0
 
 # ---------- Mundo vivo: trafico, monedas, rival ----------
 func _update_world(dt: float, subject: Node3D) -> void:
@@ -1122,7 +1467,7 @@ func _update_activity(dt: float) -> void:
 		return
 	if mode == "race" and not driving:
 		return
-	var subject := car if driving else player
+	var subject: Node3D = car if driving else player
 	var dv := subject.position - route[checkpoint]
 	dv.y = 0.0
 	if dv.length() >= (5.0 if mode == "race" else 5.5):
@@ -1157,7 +1502,7 @@ func _complete() -> void:
 	life.open_upgrades()
 
 func _remaining() -> float:
-	var subject := car if driving else player
+	var subject: Node3D = car if driving else player
 	var r := subject.position.distance_to(route[checkpoint])
 	for i in range(checkpoint, route.size() - 1):
 		r += route[i].distance_to(route[i + 1])
@@ -1204,7 +1549,7 @@ func _selftest_step() -> void:
 	if st_frame == 100 and mode != "arena":
 		add_wanted(3)
 		life.level_hack()
-	if st_frame == 200 and "--city" in OS.get_cmdline_user_args():
+	if st_frame == 200 and "--city" in _cli():
 		enter_city()
 	if st_frame == 400 and in_city:
 		city._build(InfiniteCity.GATO_CHUNK)
@@ -1221,3 +1566,155 @@ func _selftest_step() -> void:
 	if st_frame == 700:
 		print("SELFTEST level=", level, " cash=", cash, " mode=", mode, " traffic=", traffic.size(), " coins=", coins.size())
 		get_tree().quit()
+
+func _phys_test() -> void:
+	pt_tick += 1
+	var fwd := car.global_transform.basis.z
+	var spd := car.linear_velocity.dot(fwd)
+	match pt_phase:
+		0:
+			if pt_tick == 1:
+				_place_car(Vector3(2.5, 3.0, 24.0), 0.0)
+				for t in traffic:
+					(t["node"] as Node).queue_free()
+				traffic.clear()
+				driving = true
+				player.hide()
+				pt_data["maxy"] = 0.0
+				pt_data["rest_y"] = 0.0
+			if pt_tick > 40 and pt_tick < 200:
+				pt_data["maxy"] = maxf(float(pt_data["maxy"]), car.global_position.y)
+			if pt_tick == 200:
+				print("PHYS drop: rest_y=%.3f (esperado ~0.4-0.7) vy=%.3f" % [car.global_position.y, car.linear_velocity.y])
+				pt_phase = 1
+				pt_tick = 0
+		1:
+			Input.action_press("coast_forward")
+			if pt_tick == 1:
+				_place_car(Vector3(2.5, 0.7, 72.0), 0.0)
+			if spd >= 25.0 or pt_tick > 1500:
+				print("PHYS accel: 0-%.1f m/s en %.2f s (ticks=%d)" % [spd, pt_tick / 60.0, pt_tick])
+				pt_data["z0"] = car.global_position.z
+				Input.action_release("coast_forward")
+				Input.action_press("coast_back")
+				pt_phase = 2
+				pt_tick = 0
+		2:
+			if spd < 0.4 or pt_tick > 900:
+				var d := absf(car.global_position.z - float(pt_data["z0"]))
+				print("PHYS brake: parada en %.1f m desde ~25 m/s (esperado 15-40)" % d)
+				Input.action_release("coast_back")
+				pt_phase = 3
+				pt_tick = 0
+		3:
+			if pt_tick == 1:
+				_place_car(Vector3(10.0, 0.7, 0.0), 0.0)
+				pt_data["lost"] = 0
+			var want := 12.0
+			Input.action_release("coast_back")
+			if spd < want:
+				Input.action_press("coast_forward", 0.6)
+			else:
+				Input.action_release("coast_forward")
+			Input.action_press("coast_right", 0.9)
+			if pt_tick == 360:
+				Input.action_release("coast_forward")
+				Input.action_release("coast_right")
+				print("PHYS circulo: up.y=%.2f (volco si <0.3) v=%.1f hp=%.0f" % [car.global_transform.basis.y.y, spd, car_hp])
+				pt_phase = 4
+				pt_tick = 0
+		4:
+			Input.action_press("coast_forward")
+			if pt_tick == 1:
+				_place_car(Vector3(2.5, 0.7, 70.0), 0.0)
+				pt_data["hp0"] = car_hp
+			if absf(spd) < 1.0 and pt_tick > 60:
+				pt_data["still"] = int(pt_data.get("still", 0)) + 1
+			if (int(pt_data.get("still", 0)) > 15) or pt_tick > 1500:
+				Input.action_release("coast_forward")
+				print("PHYS choque: z=%.1f (muro en -83.5) hp %.0f -> %.0f (daño>0 = ok)" % [car.global_position.z, float(pt_data["hp0"]), car_hp])
+				pt_phase = 5
+		5:
+			print("PHYS fin physics_ms=%.2f" % (Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS) * 1000.0))
+			get_tree().quit()
+
+func _tev(idx: int, pos: Vector2, pressed: bool) -> void:
+	var e := InputEventScreenTouch.new()
+	e.index = idx
+	e.position = pos
+	e.pressed = pressed
+	tc._input(e)
+
+func _tdrag(idx: int, pos: Vector2, rel: Vector2) -> void:
+	var e := InputEventScreenDrag.new()
+	e.index = idx
+	e.position = pos
+	e.relative = rel
+	tc._input(e)
+
+func _ok(name: String, cond: bool) -> void:
+	print("TOUCH %s: %s" % [name, "PASS" if cond else "FAIL"])
+
+func _touch_test() -> void:
+	var vp := get_viewport().get_visible_rect().size
+	var reach: float = tc.STICK_R * tc._scale() * 0.75
+	tc.set_mode("foot")
+	_tev(0, Vector2(300, 520), true)
+	_tdrag(0, Vector2(300 + reach, 520), Vector2(reach, 0))
+	_ok("joystick derecha analogico (x=%.2f)" % TouchState.move.x, TouchState.move.x > 0.3 and TouchState.move.x < 1.0)
+	_tdrag(0, Vector2(300 + reach, 520 - reach), Vector2(0, -reach))
+	_ok("joystick arriba (y=%.2f)" % TouchState.move.y, TouchState.move.y < -0.3)
+	_tev(0, Vector2(300 + reach, 520 - reach), false)
+	_ok("soltar joystick", TouchState.move == Vector2.ZERO)
+	var look_acc: Array = [Vector2.ZERO]
+	var cb := func(r: Vector2) -> void: look_acc[0] += r
+	tc.look.connect(cb)
+	_tev(1, Vector2(1000, 800), true)
+	_tdrag(1, Vector2(1010, 800), Vector2(10, 0))
+	_tdrag(1, Vector2(1080, 800), Vector2(70, 0))
+	_tev(1, Vector2(1080, 800), false)
+	var look_sum: Vector2 = look_acc[0]
+	_ok("camara con aceleracion (suma=%.1f, lineal=%.1f)" % [look_sum.x, 80.0 * tc.look_sens], look_sum.x > 80.0 * tc.look_sens)
+	var safe := tc._safe()
+	var act_c: Vector2 = tc._map(tc.FOOT["act"]["p"])
+	TouchState.ctx = "TIENDA"
+	TouchState.ctx_use = false
+	_tev(2, act_c, true)
+	_ok("boton ACCION contextual -> coast_act", Input.is_action_pressed("coast_act") and not Input.is_action_pressed("coast_use"))
+	_tev(2, act_c, false)
+	_ok("soltar ACCION", not Input.is_action_pressed("coast_act"))
+	var jump_c: Vector2 = tc._map(tc.FOOT["jump"]["p"])
+	_tev(3, jump_c, true)
+	_ok("boton SALTAR", Input.is_action_pressed("coast_brake"))
+	tc.set_mode("car")
+	_ok("cambiar a coche libera todo", not Input.is_action_pressed("coast_brake"))
+	var gas_c: Vector2 = tc._map_rect(tc.PEDAL_GAS).get_center()
+	_tev(4, gas_c, true)
+	tc._process(0.5)
+	_ok("pedal gas analogico (acc=%.2f)" % TouchState.accel, TouchState.accel > 0.9)
+	_tev(4, gas_c, false)
+	tc._process(0.5)
+	_ok("soltar gas", TouchState.accel < 0.05)
+	_tev(5, Vector2(300, 520), true)
+	_tdrag(5, Vector2(300 - reach, 520), Vector2(-reach, 0))
+	_ok("volante izquierda (steer=%.2f)" % TouchState.steer, TouchState.steer < -0.2)
+	var nit_c: Vector2 = tc._map(tc.CAR["nitro"]["p"])
+	_tev(6, nit_c, true)
+	_ok("nitro pulsado", Input.is_action_pressed("coast_nitro"))
+	tc.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	_ok("perder foco suelta todo", not Input.is_action_pressed("coast_nitro") and TouchState.steer == 0.0 and TouchState.accel == 0.0)
+	var min_r := 1e9
+	for k in tc.FOOT.keys():
+		min_r = minf(min_r, float(tc.FOOT[k]["r"]))
+	var nbtn: int = tc.FOOT.size()
+	_ok("botones a pie <=6 (%d) y radio minimo >=52 (%.0f)" % [nbtn, min_r], nbtn <= 6 and min_r >= 52.0)
+	print("TOUCH zona segura=%s viewport=%s" % [safe, vp])
+	get_tree().quit()
+
+func _cli() -> PackedStringArray:
+	var out := PackedStringArray()
+	for a in OS.get_cmdline_user_args():
+		for part in a.split(","):
+			if part != "":
+				out.append(part)
+	return out

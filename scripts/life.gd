@@ -71,6 +71,7 @@ var chap := 0
 var pet_on := false
 var markers: Array[Dictionary] = []
 var hold_t := 0.0
+var ctx := ""
 var fish_state := ""
 var fish_t := 0.0
 var trip_t := 0.0
@@ -278,6 +279,7 @@ func _interact(dt: float) -> void:
 	var near := {}
 	if not g.driving and not menu_open:
 		near = _nearest(3.4)
+	ctx = "" if near.is_empty() else {"shop": "TIENDA", "bank": "BANCO", "ore": "MINAR", "fish": "PESCAR", "garden": "HUERTO", "pet": "ADOPTAR", "gate": "VIAJAR"}.get(near["type"], "ACCION")
 	if near.is_empty():
 		hold_t = 0.0
 		prompt.text = ""
