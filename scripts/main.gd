@@ -2,7 +2,7 @@ extends Node3D
 ## LEONIDA CITY sobre el mapa real de GTA San Andreas (Godot 4).
 ## Mundo en streaming (chunks fusionados), peatones y trafico por nodos reales, policia, HUD, radio.
 
-const DATA_DIR := "C:/Users/Admin/Documents/saaaaa/godot_sa/data"
+const Boot := preload("res://scripts/boot.gd")
 const STATIONS := ["RADIO LOS SANTOS", "PLAYBACK FM", "K-DST", "RADIO X", "BOUNCE FM", "K-JAH WEST", "SF-UR"]
 
 var assets: SAAssets
@@ -38,13 +38,14 @@ var perf_step := 0
 var chaos: Chaos
 
 func _ready() -> void:
-	assets = SAAssets.new(DATA_DIR)
+	var data_dir := Boot.data_dir()
+	assets = SAAssets.new(data_dir)
 	day = DayNight.new()
 	add_child(day)
 	day.setup(self)
 	world = WorldStreamer.new()
 	add_child(world)
-	world.setup(assets, DATA_DIR)
+	world.setup(assets, data_dir)
 	player = Player.new()
 	add_child(player)
 	player.setup(assets, "fam1")
