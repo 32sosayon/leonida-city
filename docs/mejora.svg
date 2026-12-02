@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 420" role="img" aria-labelledby="title">
+<title id="title">Leonida City: Paseo limpio</title>
+<defs><linearGradient id="water" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#143e50"/><stop offset="1" stop-color="#287f81"/></linearGradient></defs>
+<rect width="900" height="420" fill="url(#water)"/>
+<path d="M495 0H900V420H360L484 350Q504 330 533 256L568 176Q588 118 557 76Z" fill="#96bb9d"/>
+<path d="M603 0q171 119 46 250Q585 314 515 420" fill="none" stroke="#ddedcf" stroke-width="73"/>
+<path d="M603 0q171 119 46 250Q585 314 515 420" fill="none" stroke="#254652" stroke-width="64"/>
+<path d="M603 0q171 119 46 250Q585 314 515 420" fill="none" stroke="#a5efc8" stroke-width="4" stroke-dasharray="13 13"/>
+<g fill="#70a8a0" stroke="#cdf0c7" stroke-width="4"><circle cx="751" cy="41" r="14"/><circle cx="811" cy="121" r="18"/><circle cx="769" cy="272" r="15"/><circle cx="658" cy="351" r="19"/><circle cx="589" cy="257" r="11"/></g>
+<g transform="translate(681 172) rotate(22)"><rect x="-16" y="-31" width="32" height="62" rx="8" fill="#f9ae91" stroke="#fff3dd" stroke-width="3"/><rect x="-11" y="-15" width="22" height="23" rx="2" fill="#274453"/></g>
+<rect x="34" y="43" width="470" height="290" rx="14" fill="#13272f"/>
+<g font-family="sans-serif"><text x="62" y="91" fill="#a5efc8" font-size="22" letter-spacing="4">LEONIDA CITY</text><text x="60" y="158" fill="#f8f3df" font-size="51" font-weight="bold">PASEO LIMPIO</text><text x="62" y="211" fill="#d6e4d7" font-size="20">300 m sin choques ni persecuciones</text><rect x="62" y="242" width="400" height="12" rx="6" fill="#254652"/><rect x="62" y="242" width="312" height="12" rx="6" fill="#a5efc8"/><text x="63" y="291" fill="#a5efc8" font-size="22" font-weight="bold">PREMIO ÚNICO · $60</text><text x="34" y="388" fill="#fff5e6" font-size="15">ILUSTRACIÓN ORIGINAL · CIUDAD INFINITA</text></g>
+</svg>

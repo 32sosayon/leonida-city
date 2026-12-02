@@ -56,6 +56,12 @@ var combo := 0
 var combo_t := 0.0
 var shake := 0.0
 var toast_t := 0.0
+const CLEAN_TARGET := 300.0
+const CLEAN_REWARD := 60
+var clean_distance := 0.0
+var clean_last := Vector3.ZERO
+var clean_tracking := false
+var clean_bonus_ready := true
 var hit_cd := 0.0
 var route: Array[Vector3] = []
 var coins: Array[Node3D] = []
@@ -747,6 +753,7 @@ func _load_game() -> void:
 		return
 	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
 	if data is Dictionary:
+		clean_bonus_ready = not bool(data.get("clean_bonus_claimed", false))
 		cash = int(data.get("cash", 0))
 		level = maxi(1, int(data.get("level", 1)))
 		best_level = maxi(level, int(data.get("best_level", level)))
@@ -758,7 +765,7 @@ func _load_game() -> void:
 func _save_game() -> void:
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f != null:
-		f.store_string(JSON.stringify({"cash": cash, "level": level, "best_level": best_level, "armor": armor, "hair": hair_len, "life": life.to_dict()}))
+		f.store_string(JSON.stringify({"cash": cash, "level": level, "best_level": best_level, "armor": armor, "hair": hair_len, "life": life.to_dict(), "clean_bonus_claimed": not clean_bonus_ready}))
 
 func add_cash(n: int, raw := false) -> void:
 	var m := 1.0
@@ -1208,6 +1215,7 @@ func _physics_process(dt: float) -> void:
 	_update_world(dt, subject)
 	_update_hunters(dt)
 	_update_crates(dt, subject)
+	_update_clean_drive(dt)
 	life.update(dt, subject)
 	if in_city:
 		city.update(dt, subject)
@@ -1366,6 +1374,7 @@ func _car_yaw() -> float:
 	return atan2(-f.x, -f.z)
 
 func _place_car(pos: Vector3, yaw: float) -> void:
+	_clear_clean_drive()
 	car.global_transform = Transform3D(Basis(Vector3.UP, yaw + PI), pos)
 	car.linear_velocity = Vector3.ZERO
 	car.angular_velocity = Vector3.ZERO
@@ -1609,11 +1618,43 @@ func _remaining() -> float:
 		r += route[i].distance_to(route[i + 1])
 	return r
 
+func _clear_clean_drive() -> void:
+	clean_distance = 0.0
+	clean_tracking = false
+
+func _update_clean_drive(dt: float) -> void:
+	# This bonus is for free-roaming without crashes, not an extra race objective.
+	if not driving or activity_on or wanted > 0 or hit_cd > 0.0 or car.global_basis.y.y < 0.6:
+		_clear_clean_drive()
+		return
+	var here := car.global_position
+	if not clean_tracking:
+		clean_tracking = true
+		clean_last = here
+		return
+	var move := here - clean_last
+	clean_last = here
+	var travelled := Vector2(move.x, move.z).length()
+	# Ignore teleports and reverse gear; a stationary car doesn't earn progress.
+	if travelled > maxf(2.0, 80.0 * dt):
+		_clear_clean_drive()
+		return
+	if speed <= 1.0:
+		return
+	clean_distance = minf(CLEAN_TARGET, clean_distance + travelled)
+	if clean_distance >= CLEAN_TARGET and clean_bonus_ready:
+		clean_bonus_ready = false
+		add_cash(CLEAN_REWARD, true)
+		_save_game()
+		_say("PASEO LIMPIO · +$%d" % CLEAN_REWARD, Color("#a5efc8"), 3.0)
+
 func _update_hud(dt: float) -> void:
 	toast_t -= dt
 	toast.modulate.a = clampf(toast_t * 2.0, 0.0, 1.0)
 	var inv_t := life.inv_text()
 	cash_label.text = "$%d  ·  %s\nEscudos %d%s%s" % [cash, RANKS[_rank()], armor, ("  BUSCADO " + "*".repeat(wanted)) if wanted > 0 else "", ("\n" + inv_t) if inv_t != "" else ""]
+	if driving and not activity_on and clean_bonus_ready:
+		cash_label.text += "\nPaseo limpio  %d/%d m" % [int(clean_distance), int(CLEAN_TARGET)]
 	nitro_bar.value = nitro
 	var kind: String = {"race": "CARRERA", "delivery": "REPARTO", "arena": "ARENA"}[mode]
 	if activity_on and mode == "arena":
