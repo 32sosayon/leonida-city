@@ -7,3 +7,5 @@ shot*.png.import
 *.aab
 build/
 capturas/
+
+/data/
