@@ -43,10 +43,16 @@ func setup(p_assets: SAAssets, p_dir: String) -> void:
 	if not FileAccess.file_exists(baked_dir.path_join("index.json")) or not FileAccess.file_exists(baked_dir.path_join("textures.json")):
 		push_warning("WorldStreamer: falta res://baked (ejecuta tools/bake_chunks.js); mundo desactivado")
 		return
-	var idx = JSON.parse_string(FileAccess.get_file_as_string(baked_dir.path_join("index.json")))
+	var idx: Variant = JSON.parse_string(FileAccess.get_file_as_string(baked_dir.path_join("index.json")))
+	if not (idx is Dictionary):
+		push_warning("WorldStreamer: baked/index.json corrupto; se omite el streaming.")
+		idx = {}
 	for k in idx:
 		available[str(k)] = true
-	var tl = JSON.parse_string(FileAccess.get_file_as_string(baked_dir.path_join("textures.json")))
+	var tl: Variant = JSON.parse_string(FileAccess.get_file_as_string(baked_dir.path_join("textures.json")))
+	if not (tl is Dictionary) or not tl.has("page") or not tl.has("solid") or not tl.has("foliage"):
+		push_warning("WorldStreamer: baked/textures.json corrupto; se usan texturas vacias.")
+		tl = {"page": 512, "solid": [], "foliage": []}
 	page_size = int(tl["page"])
 	tex_lists = {"0": tl["solid"], "1": tl["foliage"]}
 	var code := "shader_type spatial;
